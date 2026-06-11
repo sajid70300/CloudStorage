@@ -1,0 +1,44 @@
+# ── Sensitive files — must NEVER go inside the Docker image ──────────────────
+.env
+.env.*
+firebase-service-account.json
+
+# ── Git ───────────────────────────────────────────────────────────────────────
+.git
+.gitignore
+
+# ── Python cache ──────────────────────────────────────────────────────────────
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info
+dist/
+build/
+
+# ── Virtual environments ──────────────────────────────────────────────────────
+myenv/
+venv/
+env/
+.venv/
+
+# ── Tests — not needed in production image ────────────────────────────────────
+tests/
+.pytest_cache/
+pytest.ini
+conftest.py
+
+# ── IDE and OS files ──────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ── Docker files themselves ───────────────────────────────────────────────────
+docker-compose.yml
+docker-compose.*.yml
+Dockerfile
+.dockerignore
