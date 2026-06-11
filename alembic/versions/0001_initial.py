@@ -36,23 +36,13 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
 
-    # ── ENUM types (PostgreSQL requires explicit creation) ────────────────────
-    user_tier = postgresql.ENUM(
-        "free", "classic", "essential", "premium",
-        name="user_tier", create_type=False
-    )
-    user_status = postgresql.ENUM(
-        "active", "suspended", "deleted",
-        name="user_status", create_type=False
-    )
-    file_status = postgresql.ENUM(
-        "pending", "active", "trash", "deleted",
-        name="file_status", create_type=False
-    )
-
-    op.execute("CREATE TYPE IF NOT EXISTS user_tier   AS ENUM ('free','classic','essential','premium')")
-    op.execute("CREATE TYPE IF NOT EXISTS user_status AS ENUM ('active','suspended','deleted')")
-    op.execute("CREATE TYPE IF NOT EXISTS file_status AS ENUM ('pending','active','trash','deleted')")
+    # ── ENUM types ────────────────────────────────────────────────────────────
+    # We create enums manually via raw SQL only.
+    # All sa.Enum() usages in create_table use create_constraint=False
+    # so SQLAlchemy does NOT try to create them again.
+    op.execute("CREATE TYPE user_tier   AS ENUM ('free','classic','essential','premium')")
+    op.execute("CREATE TYPE user_status AS ENUM ('active','suspended','deleted')")
+    op.execute("CREATE TYPE file_status AS ENUM ('pending','active','trash','deleted')")
 
     # ── users ─────────────────────────────────────────────────────────────────
     op.create_table(
@@ -62,8 +52,8 @@ def upgrade() -> None:
         sa.Column("hashed_password",       sa.String(128),  nullable=True),
         sa.Column("google_uid",            sa.String(128),  nullable=True),
         sa.Column("full_name",             sa.String(200),  nullable=False),
-        sa.Column("tier",                  sa.Enum("free","classic","essential","premium", name="user_tier"),   nullable=False),
-        sa.Column("status",                sa.Enum("active","suspended","deleted",          name="user_status"), nullable=False),
+        sa.Column("tier",                  sa.Enum("free","classic","essential","premium", name="user_tier",   create_constraint=False), nullable=False),
+        sa.Column("status",                sa.Enum("active","suspended","deleted",          name="user_status", create_constraint=False), nullable=False),
         sa.Column("storage_used_bytes",    sa.BigInteger(), nullable=False, server_default="0"),
         sa.Column("daily_upload_bytes",    sa.BigInteger(), nullable=False, server_default="0"),
         sa.Column("daily_upload_reset_at", sa.DateTime(timezone=True), nullable=False),
@@ -96,7 +86,7 @@ def upgrade() -> None:
         sa.Column("size_bytes",           sa.BigInteger(), nullable=False),
         sa.Column("b2_key",               sa.String(1024), nullable=False),
         sa.Column("b2_file_id",           sa.String(256),  nullable=True),
-        sa.Column("status",               sa.Enum("pending","active","trash","deleted", name="file_status"), nullable=False),
+        sa.Column("status",               sa.Enum("pending","active","trash","deleted", name="file_status", create_constraint=False), nullable=False),
         sa.Column("upload_confirmed",     sa.Boolean(), nullable=False, server_default="false"),
         sa.Column("presigned_expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("trashed_at",           sa.DateTime(timezone=True), nullable=True),
