@@ -47,7 +47,7 @@ services:
       postgres: { condition: service_healthy }
     volumes:
       - ./firebase-service-account.json:/app/firebase-service-account.json:ro
-    command: alembic upgrade head
+    command: python -m alembic upgrade head
 
   api:
     build: .
