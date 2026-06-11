@@ -50,9 +50,9 @@ def upgrade() -> None:
         name="file_status", create_type=False
     )
 
-    op.execute("CREATE TYPE user_tier   AS ENUM ('free','classic','essential','premium')")
-    op.execute("CREATE TYPE user_status AS ENUM ('active','suspended','deleted')")
-    op.execute("CREATE TYPE file_status AS ENUM ('pending','active','trash','deleted')")
+    op.execute("CREATE TYPE IF NOT EXISTS user_tier   AS ENUM ('free','classic','essential','premium')")
+    op.execute("CREATE TYPE IF NOT EXISTS user_status AS ENUM ('active','suspended','deleted')")
+    op.execute("CREATE TYPE IF NOT EXISTS file_status AS ENUM ('pending','active','trash','deleted')")
 
     # ── users ─────────────────────────────────────────────────────────────────
     op.create_table(
