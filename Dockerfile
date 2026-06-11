@@ -47,9 +47,8 @@ USER appuser
 
 # Health check — Docker will restart the container if this fails 3 times
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD curl -f http://localhost:8000/health || exit 1
-
-EXPOSE 8000
+    CMD curl -f http://localhost:5107/health || exit 1
+EXPOSE 5107
 
 # Default command — overridden by docker-compose.yml for celery services
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "5107", "--workers", "4"]
