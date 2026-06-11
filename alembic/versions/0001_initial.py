@@ -40,10 +40,6 @@ def upgrade() -> None:
     # We create enums manually via raw SQL only.
     # All sa.Enum() usages in create_table use create_constraint=False
     # so SQLAlchemy does NOT try to create them again.
-    op.execute("CREATE TYPE user_tier   AS ENUM ('free','classic','essential','premium')")
-    op.execute("CREATE TYPE user_status AS ENUM ('active','suspended','deleted')")
-    op.execute("CREATE TYPE file_status AS ENUM ('pending','active','trash','deleted')")
-
     # ── users ─────────────────────────────────────────────────────────────────
     op.create_table(
         "users",
