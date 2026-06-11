@@ -1,0 +1,11 @@
+Generate the migration:
+
+bashalembic revision --autogenerate -m "add phone_number to users"
+
+
+
+Alembic compares your models against the live DB and writes the migration file automatically.
+Step 3 — Review the generated file in alembic/versions/ — always check it before applying.
+Step 4 — Apply it:
+
+bashalembic upgrade head

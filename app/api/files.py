@@ -1,0 +1,183 @@
+"""
+app/api/files.py
+─────────────────
+File management: list, stream, delete, restore, trash.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth import get_current_user
+from app.config import settings
+from app.database import get_db
+from app.exceptions import (
+    FileAlreadyInTrashError, FileNotFoundError, FileOwnershipError,
+)
+from app.models import File, FileStatus, User, UserTier
+from app.schemas import (
+    DeleteFileResponse, FileListResponse, FileResponse,
+    RestoreFileResponse, StreamUrlResponse,
+)
+from app import storage
+
+router = APIRouter(prefix="/files", tags=["Files"])
+
+
+@router.get("", response_model=FileListResponse)
+async def list_files(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Paginated list of active files for the authenticated user."""
+    query = select(File).where(File.owner_id == current_user.id, File.status == FileStatus.ACTIVE)
+    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    files = await db.scalars(
+        query.order_by(File.created_at.desc())
+        .offset((page - 1) * page_size).limit(page_size)
+    )
+    return FileListResponse(
+        files=[FileResponse.model_validate(f) for f in files],
+        total=total or 0, page=page, page_size=page_size,
+    )
+
+
+@router.get("/trash", response_model=FileListResponse)
+async def list_trash(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Trashed files (paid users only — free users get permanent delete)."""
+    if current_user.tier == UserTier.FREE:
+        return FileListResponse(files=[], total=0, page=page, page_size=page_size)
+
+    query = select(File).where(File.owner_id == current_user.id, File.status == FileStatus.TRASH)
+    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    files = await db.scalars(
+        query.order_by(File.trashed_at.desc())
+        .offset((page - 1) * page_size).limit(page_size)
+    )
+    return FileListResponse(
+        files=[FileResponse.model_validate(f) for f in files],
+        total=total or 0, page=page, page_size=page_size,
+    )
+
+
+@router.get("/{file_id}/stream", response_model=StreamUrlResponse)
+async def get_stream_url(
+    file_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Generate a 15-min signed streaming URL.
+    Android uses this URL directly — FastAPI not involved in the actual stream.
+    If the URL expires (403 from B2), just call this endpoint again.
+    """
+    file_record = await _get_owned_file(db, current_user.id, file_id)
+
+    if file_record.status == FileStatus.ACTIVE:
+        b2_key = file_record.b2_key
+    elif file_record.status == FileStatus.TRASH:
+        b2_key = storage.build_trash_key(current_user.id, file_record.stored_filename)
+    else:
+        raise FileNotFoundError()
+
+    return StreamUrlResponse(
+        file_id=file_record.id,
+        stream_url=storage.signed_stream_url(b2_key),
+        expires_in=settings.B2_SIGNED_STREAM_EXPIRY,
+        content_type=file_record.mime_type,
+        file_size_bytes=file_record.size_bytes,
+    )
+
+
+@router.delete("/{file_id}", response_model=DeleteFileResponse)
+async def delete_file(
+    file_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Delete a file.
+    - Free users → permanent delete immediately, cannot be undone.
+    - Paid users → moves to trash for 7 days, then auto-deleted by Celery.
+    """
+    file_record = await _get_owned_file(db, current_user.id, file_id)
+
+    if file_record.status == FileStatus.TRASH:
+        raise FileAlreadyInTrashError()
+    if file_record.status != FileStatus.ACTIVE:
+        raise FileNotFoundError()
+
+    if current_user.tier == UserTier.FREE:
+        storage.permanent_delete(file_record.b2_key)
+        file_record.status = FileStatus.DELETED
+        await _decrement_storage(db, current_user.id, file_record.size_bytes)
+        db.add(file_record)
+        await db.flush()
+        return DeleteFileResponse(file_id=file_id, status="deleted",
+                                  message="File permanently deleted.")
+    else:
+        trash_key = storage.move_to_trash(current_user.id, file_record.stored_filename)
+        now = datetime.now(timezone.utc)
+        file_record.status         = FileStatus.TRASH
+        file_record.b2_key         = trash_key
+        file_record.trashed_at     = now
+        file_record.trash_delete_at = now + timedelta(days=settings.PAID_TRASH_RETENTION_DAYS)
+        db.add(file_record)
+        await db.flush()
+        return DeleteFileResponse(file_id=file_id, status="trashed",
+                                  message="File moved to trash. Will be permanently deleted in 7 days.")
+
+
+@router.post("/{file_id}/restore", response_model=RestoreFileResponse)
+async def restore_file(
+    file_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Restore a trashed file (paid users only)."""
+    if current_user.tier == UserTier.FREE:
+        raise FileNotFoundError()
+
+    file_record = await _get_owned_file(db, current_user.id, file_id)
+    if file_record.status != FileStatus.TRASH:
+        raise FileNotFoundError()
+
+    originals_key             = storage.restore_from_trash(current_user.id, file_record.stored_filename)
+    file_record.status        = FileStatus.ACTIVE
+    file_record.b2_key        = originals_key
+    file_record.trashed_at    = None
+    file_record.trash_delete_at = None
+    db.add(file_record)
+    await db.flush()
+    return RestoreFileResponse(file_id=file_record.id, message="File restored successfully.")
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+async def _get_owned_file(db, user_id: UUID, file_id: UUID) -> File:
+    f = await db.get(File, file_id)
+    if not f:
+        raise FileNotFoundError()
+    if f.owner_id != user_id:
+        raise FileOwnershipError()
+    return f
+
+
+async def _decrement_storage(db, user_id: UUID, bytes_removed: int) -> None:
+    from sqlalchemy import update
+    from app.models import User as UserModel
+    await db.execute(
+        update(UserModel)
+        .where(UserModel.id == user_id)
+        .values(storage_used_bytes=UserModel.storage_used_bytes - bytes_removed)
+    )

@@ -1,0 +1,372 @@
+"""
+tests/test_files.py
+────────────────────
+Tests for:
+  GET    /api/v1/files                  — list active files
+  GET    /api/v1/files/trash            — list trashed files
+  GET    /api/v1/files/{id}/stream      — get signed streaming URL
+  DELETE /api/v1/files/{id}             — delete file
+  POST   /api/v1/files/{id}/restore     — restore from trash
+
+Covers:
+  - List files pagination
+  - Trash list hidden from free users
+  - Stream URL generation (with CDN domain rewrite)
+  - Stream URL: wrong owner rejected
+  - Delete: free user = permanent delete (calls B2 delete)
+  - Delete: paid user = moves to /trash/, sets trash_delete_at
+  - Delete: already-trashed file returns 409
+  - Delete: decrements storage_used_bytes for free permanent delete
+  - Restore: paid user can restore from trash
+  - Restore: free user cannot restore (404)
+  - Restore: file must be in trash to restore
+  - All endpoints require auth
+"""
+from __future__ import annotations
+
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from conftest import (
+    ONE_MB,
+    _auth_headers, _create_file, _create_user,
+    client, db_session,
+)
+from app.models import FileStatus, UserTier
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# List Files
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_list_files_returns_only_active(client, db_session):
+    """List endpoint only returns ACTIVE files, not PENDING/TRASH/DELETED."""
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    f_active  = await _create_file(db_session, owner=user, status=FileStatus.ACTIVE)
+    f_pending = await _create_file(db_session, owner=user, status=FileStatus.PENDING)
+    f_trash   = await _create_file(db_session, owner=user, status=FileStatus.TRASH)
+
+    resp = await client.get("/api/v1/files", headers=_auth_headers(user))
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    ids = [f["id"] for f in body["files"]]
+    assert str(f_active.id)  in ids
+    assert str(f_pending.id) not in ids
+    assert str(f_trash.id)   not in ids
+
+
+@pytest.mark.asyncio
+async def test_list_files_only_returns_own_files(client, db_session):
+    """User A cannot see User B's files."""
+    user_a = await _create_user(db_session, uid="uid-la", email="la@gmail.com")
+    user_b = await _create_user(db_session, uid="uid-lb", email="lb@gmail.com")
+    await _create_file(db_session, owner=user_b)
+
+    resp = await client.get("/api/v1/files", headers=_auth_headers(user_a))
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_list_files_pagination(client, db_session):
+    """Pagination: page_size and total are correct."""
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    for _ in range(5):
+        await _create_file(db_session, owner=user)
+
+    resp = await client.get("/api/v1/files?page=1&page_size=3", headers=_auth_headers(user))
+    body = resp.json()
+    assert body["total"]     == 5
+    assert len(body["files"]) == 3
+    assert body["page"]      == 1
+    assert body["page_size"] == 3
+
+
+@pytest.mark.asyncio
+async def test_list_files_requires_auth(client):
+    resp = await client.get("/api/v1/files")
+    assert resp.status_code == 401
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Trash List
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_trash_list_returns_trashed_files_for_paid_user(client, db_session):
+    """Paid users can see their trashed files."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    f    = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH,
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/files/trash", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    ids = [x["id"] for x in resp.json()["files"]]
+    assert str(f.id) in ids
+
+
+@pytest.mark.asyncio
+async def test_trash_list_always_empty_for_free_user(client, db_session):
+    """Free users always get an empty trash list (architecture requirement)."""
+    user = await _create_user(db_session, tier=UserTier.FREE, trial_expired=True)
+    now  = datetime.now(timezone.utc)
+    await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH,
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+    resp = await client.get("/api/v1/files/trash", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 0
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Streaming URL
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_stream_url_returns_signed_url(client, db_session):
+    """Stream endpoint returns a signed URL with correct metadata."""
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    file = await _create_file(db_session, owner=user, size_bytes=5 * ONE_MB)
+
+    mock_client = MagicMock()
+    mock_client.generate_presigned_url.return_value = "https://cdn.example.com/file?sig=abc"
+
+    with patch("app.storage.get_b2_client", return_value=mock_client):
+        resp = await client.get(f"/api/v1/files/{file.id}/stream",
+                                headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert "stream_url"      in body
+    assert body["expires_in"]        == 900   # 15 minutes
+    assert body["content_type"]      == "image/jpeg"
+    assert body["file_size_bytes"]   == 5 * ONE_MB
+
+
+@pytest.mark.asyncio
+async def test_stream_url_wrong_owner_rejected(client, db_session):
+    """User B cannot get a streaming URL for User A's file."""
+    user_a = await _create_user(db_session, uid="uid-sa", email="sa@gmail.com")
+    user_b = await _create_user(db_session, uid="uid-sb", email="sb@gmail.com")
+    file   = await _create_file(db_session, owner=user_a)
+
+    resp = await client.get(f"/api/v1/files/{file.id}/stream",
+                            headers=_auth_headers(user_b))
+    assert resp.status_code == 403, resp.text
+
+
+@pytest.mark.asyncio
+async def test_stream_url_nonexistent_file_returns_404(client, db_session):
+    user = await _create_user(db_session)
+    resp = await client.get(f"/api/v1/files/{__import__('uuid').uuid4()}/stream",
+                            headers=_auth_headers(user))
+    assert resp.status_code == 404
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Delete File
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_free_user_delete_is_permanent(client, db_session):
+    """Free user delete immediately removes file from B2 and marks DELETED in DB."""
+    from app.database import AsyncSessionLocal
+    from app.models import File
+
+    user = await _create_user(db_session, tier=UserTier.FREE, storage_used_bytes=ONE_MB)
+    file = await _create_file(db_session, owner=user, size_bytes=ONE_MB)
+
+    mock_b2 = MagicMock()
+    mock_b2.delete_object.return_value = {}
+
+    with patch("app.storage.get_b2_client", return_value=mock_b2):
+        resp = await client.delete(f"/api/v1/files/{file.id}",
+                                   headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "deleted"
+
+    # B2 delete must have been called
+    mock_b2.delete_object.assert_called_once()
+
+    # DB record should be DELETED
+    async with AsyncSessionLocal() as s:
+        f = await s.get(File, file.id)
+        assert f.status == FileStatus.DELETED
+
+
+@pytest.mark.asyncio
+async def test_free_user_delete_decrements_storage(client, db_session):
+    """Permanent delete must decrement user's storage_used_bytes."""
+    from app.database import AsyncSessionLocal
+    from app.models import User
+
+    user = await _create_user(db_session, tier=UserTier.FREE, storage_used_bytes=ONE_MB)
+    file = await _create_file(db_session, owner=user, size_bytes=ONE_MB)
+
+    with patch("app.storage.get_b2_client", return_value=MagicMock()):
+        await client.delete(f"/api/v1/files/{file.id}", headers=_auth_headers(user))
+
+    async with AsyncSessionLocal() as s:
+        u = await s.get(User, user.id)
+        assert u.storage_used_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_paid_user_delete_moves_to_trash(client, db_session):
+    """Paid user delete moves file to /trash/ and sets trash_delete_at = now + 7 days."""
+    from app.database import AsyncSessionLocal
+    from app.models import File
+
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    file = await _create_file(db_session, owner=user)
+
+    mock_b2 = MagicMock()
+    mock_b2.copy_object.return_value   = {}
+    mock_b2.delete_object.return_value = {}
+
+    with patch("app.storage.get_b2_client", return_value=mock_b2):
+        resp = await client.delete(f"/api/v1/files/{file.id}",
+                                   headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "trashed"
+
+    async with AsyncSessionLocal() as s:
+        f = await s.get(File, file.id)
+        assert f.status             == FileStatus.TRASH
+        assert f.trashed_at         is not None
+        assert f.trash_delete_at    is not None
+        # trash_delete_at should be ~7 days from now
+        delta = f.trash_delete_at - f.trashed_at
+        assert 6 <= delta.days <= 7
+
+
+@pytest.mark.asyncio
+async def test_paid_user_delete_b2_key_updated_to_trash_path(client, db_session):
+    """After trash, the stored b2_key must point to /trash/ not /originals/."""
+    from app.database import AsyncSessionLocal
+    from app.models import File
+
+    user = await _create_user(db_session, tier=UserTier.PREMIUM)
+    file = await _create_file(db_session, owner=user)
+    assert file.b2_key.startswith("originals/")
+
+    trash_key = f"trash/{user.id}/{file.stored_filename}"
+    mock_b2 = MagicMock()
+    mock_b2.copy_object.return_value   = {}
+    mock_b2.delete_object.return_value = {}
+
+    with patch("app.storage.get_b2_client", return_value=mock_b2):
+        with patch("app.storage.build_trash_key", return_value=trash_key):
+            await client.delete(f"/api/v1/files/{file.id}", headers=_auth_headers(user))
+
+    async with AsyncSessionLocal() as s:
+        f = await s.get(File, file.id)
+        assert f.b2_key.startswith("trash/")
+
+
+@pytest.mark.asyncio
+async def test_delete_already_trashed_file_returns_409(client, db_session):
+    """Deleting a file that is already in trash must return 409."""
+    now  = datetime.now(timezone.utc)
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    file = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH,
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.delete(f"/api/v1/files/{file.id}", headers=_auth_headers(user))
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["error_code"] == "FILE_IN_TRASH"
+
+
+@pytest.mark.asyncio
+async def test_delete_nonexistent_file_returns_404(client, db_session):
+    user = await _create_user(db_session)
+    resp = await client.delete(f"/api/v1/files/{__import__('uuid').uuid4()}",
+                               headers=_auth_headers(user))
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_delete_wrong_owner_returns_403(client, db_session):
+    """User B cannot delete User A's file."""
+    user_a = await _create_user(db_session, uid="uid-da", email="da@gmail.com")
+    user_b = await _create_user(db_session, uid="uid-db", email="db@gmail.com")
+    file   = await _create_file(db_session, owner=user_a)
+
+    resp = await client.delete(f"/api/v1/files/{file.id}", headers=_auth_headers(user_b))
+    assert resp.status_code == 403
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Restore File
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_paid_user_can_restore_from_trash(client, db_session):
+    """Paid user restore moves file from /trash/ back to /originals/."""
+    from app.database import AsyncSessionLocal
+    from app.models import File
+
+    now  = datetime.now(timezone.utc)
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    file = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH,
+        trashed_at=now, trash_delete_at=now + timedelta(days=5),
+    )
+
+    orig_key = f"originals/{user.id}/{file.stored_filename}"
+    mock_b2  = MagicMock()
+    mock_b2.copy_object.return_value   = {}
+    mock_b2.delete_object.return_value = {}
+
+    with patch("app.storage.get_b2_client", return_value=mock_b2):
+        with patch("app.storage.restore_from_trash", return_value=orig_key):
+            resp = await client.post(f"/api/v1/files/{file.id}/restore",
+                                     headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+
+    async with AsyncSessionLocal() as s:
+        f = await s.get(File, file.id)
+        assert f.status          == FileStatus.ACTIVE
+        assert f.trashed_at      is None
+        assert f.trash_delete_at is None
+
+
+@pytest.mark.asyncio
+async def test_free_user_cannot_restore(client, db_session):
+    """Free users get 404 when trying to restore — trash feature is paid only."""
+    now  = datetime.now(timezone.utc)
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    file = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH,
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+    resp = await client.post(f"/api/v1/files/{file.id}/restore",
+                             headers=_auth_headers(user))
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_restore_active_file_returns_404(client, db_session):
+    """Cannot restore a file that isn't in trash."""
+    user = await _create_user(db_session, tier=UserTier.PREMIUM)
+    file = await _create_file(db_session, owner=user, status=FileStatus.ACTIVE)
+    resp = await client.post(f"/api/v1/files/{file.id}/restore",
+                             headers=_auth_headers(user))
+    assert resp.status_code == 404

@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CloudStorage — Admin Dashboard</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg: #f5f5f3;
+    --surface: #ffffff;
+    --border: rgba(0,0,0,0.1);
+    --border-md: rgba(0,0,0,0.18);
+    --text-primary: #1a1a1a;
+    --text-secondary: #6b6b6b;
+    --text-muted: #9a9a9a;
+    --blue: #185FA5;
+    --blue-bg: #E6F1FB;
+    --blue-text: #0C447C;
+    --teal: #0F6E56;
+    --teal-bg: #E1F5EE;
+    --teal-text: #085041;
+    --amber: #854F0B;
+    --amber-bg: #FAEEDA;
+    --amber-text: #633806;
+    --red: #A32D2D;
+    --red-bg: #FCEBEB;
+    --red-text: #791F1F;
+    --purple: #534AB7;
+    --purple-bg: #EEEDFE;
+    --purple-text: #3C3489;
+    --green: #3B6D11;
+    --green-bg: #EAF3DE;
+    --green-text: #27500A;
+    --radius: 10px;
+    --radius-sm: 6px;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1a1a1a;
+      --surface: #242424;
+      --border: rgba(255,255,255,0.1);
+      --border-md: rgba(255,255,255,0.18);
+      --text-primary: #f0f0f0;
+      --text-secondary: #a0a0a0;
+      --text-muted: #666;
+      --blue-bg: #0c2d4a;
+      --blue-text: #85B7EB;
+      --teal-bg: #04342C;
+      --teal-text: #5DCAA5;
+      --amber-bg: #2e1f05;
+      --amber-text: #FAC775;
+      --red-bg: #2e0f0f;
+      --red-text: #F09595;
+      --purple-bg: #1e1b3a;
+      --purple-text: #AFA9EC;
+      --green-bg: #172804;
+      --green-text: #97C459;
+    }
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background: var(--bg);
+    color: var(--text-primary);
+    min-height: 100vh;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  /* ── Login Screen ── */
+  #login-screen {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem;
+  }
+
+  .login-card {
+    background: var(--surface);
+    border: 0.5px solid var(--border);
+    border-radius: var(--radius);
+    padding: 2.5rem 2rem;
+    width: 100%;
+    max-width: 380px;
+  }
+
+  .login-logo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 2rem;
+  }
+
+  .login-logo-icon {
+    width: 36px;
+    height: 36px;
+    background: var(--blue-bg);
+    border-radius: var(--radius-sm);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    color: var(--blue-text);
+  }
+
+  .login-logo-text { font-size: 16px; font-weight: 500; }
+  .login-logo-sub { font-size: 12px; color: var(--text-secondary); }
+
+  .field { margin-bottom: 1rem; }
+  .field label { display: block; font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; font-weight: 500; }
+
+  .field input {
+    width: 100%;
+    padding: 9px 12px;
+    border: 0.5px solid var(--border-md);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+    color: var(--text-primary);
+    font-size: 14px;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+
+  .field input:focus { border-color: var(--blue); }
+
+  .btn-primary {
+    width: 100%;
+    padding: 10px;
+    background: var(--blue);
+    color: #fff;
+    border: none;
+    border-radius: var(--radius-sm);
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    margin-top: 0.5rem;
+    transition: opacity 0.15s;
+  }
+
+  .btn-primary:hover { opacity: 0.88; }
+  .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .login-error {
+    background: var(--red-bg);
+    color: var(--red-text);
+    border-radius: var(--radius-sm);
+    padding: 8px 12px;
+    font-size: 13px;
+    margin-top: 1rem;
+    display: none;
+  }
+
+  /* ── Dashboard Layout ── */
+  #dashboard-screen { display: none; }
+
+  .topbar {
+    background: var(--surface);
+    border-bottom: 0.5px solid var(--border);
+    padding: 0 2rem;
+    height: 56px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+
+  .topbar-left { display: flex; align-items: center; gap: 10px; }
+
+  .topbar-icon {
+    width: 30px;
+    height: 30px;
+    background: var(--blue-bg);
+    border-radius: var(--radius-sm);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 15px;
+    color: var(--blue-text);
+  }
+
+  .topbar-title { font-size: 14px; font-weight: 500; }
+  .topbar-subtitle { font-size: 12px; color: var(--text-secondary); }
+
+  .topbar-right { display: flex; align-items: center; gap: 12px; }
+
+  .refresh-info {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .btn-outline {
+    padding: 6px 14px;
+    border: 0.5px solid var(--border-md);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 13px;
+    cursor: pointer;
+    transition: background 0.15s;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .btn-outline:hover { background: var(--bg); }
+
+  .main-content {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 2rem 2rem;
+  }
+
+  .section-title {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin-bottom: 0.75rem;
+    margin-top: 2rem;
+  }
+
+  .section-title:first-child { margin-top: 0; }
+
+  /* ── Stat Grid ── */
+  .stat-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-bottom: 0.5rem;
+  }
+
+  .stat-card {
+    background: var(--surface);
+    border: 0.5px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1rem 1.1rem;
+  }
+
+  .stat-label {
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-bottom: 6px;
+    font-weight: 500;
+  }
+
+  .stat-value {
+    font-size: 26px;
+    font-weight: 500;
+    color: var(--text-primary);
+    line-height: 1;
+    margin-bottom: 4px;
+  }
+
+  .stat-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .stat-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 20px;
+    font-size: 11px;
+    font-weight: 500;
+    margin-top: 6px;
+  }
+
+  /* ── Storage Cards ── */
+  .storage-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 10px;
+  }
+
+  .storage-card {
+    background: var(--surface);
+    border: 0.5px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1rem 1.1rem;
+  }
+
+  .storage-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+
+  .storage-tier-name {
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  .tier-pill {
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 20px;
+  }
+
+  .storage-used {
+    font-size: 20px;
+    font-weight: 500;
+    margin-bottom: 2px;
+  }
+
+  .storage-quota {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-bottom: 10px;
+  }
+
+  .progress-bar {
+    height: 4px;
+    background: var(--border);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    border-radius: 2px;
+    transition: width 0.5s ease;
+  }
+
+  /* ── Files Row ── */
+  .files-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 10px;
+  }
+
+  /* ── Status bar ── */
+  .status-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 1rem;
+    background: var(--surface);
+    border: 0.5px solid var(--border);
+    border-radius: var(--radius);
+    margin-bottom: 1.5rem;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #3B6D11;
+    flex-shrink: 0;
+  }
+
+  .status-dot.error { background: var(--red); }
+
+  /* ── Loading state ── */
+  .skeleton {
+    background: var(--border);
+    border-radius: 4px;
+    animation: pulse 1.4s ease-in-out infinite;
+  }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+
+  .generated-at {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 2rem;
+    padding-bottom: 2rem;
+    text-align: right;
+  }
+
+  @media (max-width: 600px) {
+    .topbar { padding: 0 1rem; }
+    .main-content { padding: 1.25rem 1rem; }
+    .topbar-subtitle { display: none; }
+    .refresh-info { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ── Login Screen ── -->
+<div id="login-screen">
+  <div class="login-card">
+    <div class="login-logo">
+      <div class="login-logo-icon">&#9729;</div>
+      <div>
+        <div class="login-logo-text">CloudStorage</div>
+        <div class="login-logo-sub">Admin Dashboard</div>
+      </div>
+    </div>
+    <div class="field">
+      <label for="username">Username</label>
+      <input type="text" id="username" placeholder="admin" autocomplete="username" />
+    </div>
+    <div class="field">
+      <label for="password">Password</label>
+      <input type="password" id="password" placeholder="••••••••••••" autocomplete="current-password" />
+    </div>
+    <button class="btn-primary" id="login-btn" onclick="doLogin()">Sign in</button>
+    <div class="login-error" id="login-error"></div>
+  </div>
+</div>
+
+<!-- ── Dashboard Screen ── -->
+<div id="dashboard-screen">
+
+  <div class="topbar">
+    <div class="topbar-left">
+      <div class="topbar-icon">&#9729;</div>
+      <div>
+        <div class="topbar-title">CloudStorage Admin</div>
+        <div class="topbar-subtitle">Platform Dashboard</div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="refresh-info" id="refresh-info">Auto-refreshes every 60s</span>
+      <button class="btn-outline" onclick="loadDashboard()">&#8635; Refresh</button>
+      <button class="btn-outline" onclick="doLogout()">Sign out</button>
+    </div>
+  </div>
+
+  <div class="main-content">
+
+    <div class="status-bar" id="status-bar">
+      <div class="status-dot" id="status-dot"></div>
+      <span id="status-text">Loading data...</span>
+    </div>
+
+    <!-- Users -->
+    <div class="section-title">Users</div>
+    <div class="stat-grid" id="users-grid">
+      <div class="stat-card"><div class="stat-label">Total registered</div><div class="stat-value skeleton" style="height:26px;width:60px;">&nbsp;</div></div>
+      <div class="stat-card"><div class="stat-label">Active free</div><div class="stat-value skeleton" style="height:26px;width:40px;">&nbsp;</div></div>
+      <div class="stat-card"><div class="stat-label">Expired free</div><div class="stat-value skeleton" style="height:26px;width:40px;">&nbsp;</div></div>
+      <div class="stat-card"><div class="stat-label">Classic</div><div class="stat-value skeleton" style="height:26px;width:40px;">&nbsp;</div></div>
+      <div class="stat-card"><div class="stat-label">Essential</div><div class="stat-value skeleton" style="height:26px;width:40px;">&nbsp;</div></div>
+      <div class="stat-card"><div class="stat-label">Premium</div><div class="stat-value skeleton" style="height:26px;width:40px;">&nbsp;</div></div>
+    </div>
+
+    <!-- Storage -->
+    <div class="section-title">Storage by tier</div>
+    <div class="storage-grid" id="storage-grid">
+      <div class="storage-card"><div class="skeleton" style="height:80px;border-radius:6px;">&nbsp;</div></div>
+      <div class="storage-card"><div class="skeleton" style="height:80px;border-radius:6px;">&nbsp;</div></div>
+      <div class="storage-card"><div class="skeleton" style="height:80px;border-radius:6px;">&nbsp;</div></div>
+      <div class="storage-card"><div class="skeleton" style="height:80px;border-radius:6px;">&nbsp;</div></div>
+    </div>
+
+    <!-- Files -->
+    <div class="section-title">Files</div>
+    <div class="files-grid" id="files-grid">
+      <div class="stat-card"><div class="stat-label">Total files</div><div class="stat-value skeleton" style="height:26px;width:60px;">&nbsp;</div></div>
+      <div class="stat-card"><div class="stat-label">In trash</div><div class="stat-value skeleton" style="height:26px;width:40px;">&nbsp;</div></div>
+      <div class="stat-card"><div class="stat-label">Pending deletion</div><div class="stat-value skeleton" style="height:26px;width:40px;">&nbsp;</div></div>
+      <div class="stat-card"><div class="stat-label">Blocked uploads</div><div class="stat-value skeleton" style="height:26px;width:40px;">&nbsp;</div></div>
+    </div>
+
+    <div class="generated-at" id="generated-at"></div>
+
+  </div>
+</div>
+
+<script>
+  const API = '';
+  let token = sessionStorage.getItem('admin_token') || '';
+  let refreshTimer = null;
+
+  function fmt(n) {
+    if (n === undefined || n === null) return '—';
+    return Number(n).toLocaleString();
+  }
+
+  function fmtBytes(bytes) {
+    if (!bytes) return '0 GB';
+    const gb = bytes / (1024 ** 3);
+    if (gb >= 1000) return (gb / 1024).toFixed(2) + ' TB';
+    return gb.toFixed(2) + ' GB';
+  }
+
+  function fmtPct(used, quota) {
+    if (!quota) return 0;
+    return Math.min(100, Math.round((used / quota) * 100));
+  }
+
+  function tierColor(tier) {
+    return {
+      free:      { pill: 'background:var(--amber-bg);color:var(--amber-text)', bar: '#BA7517' },
+      classic:   { pill: 'background:var(--blue-bg);color:var(--blue-text)',   bar: '#185FA5' },
+      essential: { pill: 'background:var(--teal-bg);color:var(--teal-text)',   bar: '#0F6E56' },
+      premium:   { pill: 'background:var(--purple-bg);color:var(--purple-text)', bar: '#534AB7' },
+    }[tier] || { pill: '', bar: '#888' };
+  }
+
+  function quotaGB(tier) {
+    return { free: 100, classic: 100, essential: 200, premium: 300 }[tier] || 0;
+  }
+
+  function quotaBytes(tier) { return quotaGB(tier) * 1024 ** 3; }
+
+  async function doLogin() {
+    const u = document.getElementById('username').value.trim();
+    const p = document.getElementById('password').value;
+    const btn = document.getElementById('login-btn');
+    const err = document.getElementById('login-error');
+
+    if (!u || !p) { showError('Please enter username and password.'); return; }
+
+    btn.disabled = true;
+    btn.textContent = 'Signing in…';
+    err.style.display = 'none';
+
+    try {
+      const res = await fetch(API + '/api/v1/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: u, password: p }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Invalid credentials');
+      token = data.access_token;
+      sessionStorage.setItem('admin_token', token);
+      showDashboard();
+    } catch (e) {
+      showError(e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Sign in';
+    }
+  }
+
+  function showError(msg) {
+    const err = document.getElementById('login-error');
+    err.textContent = msg;
+    err.style.display = 'block';
+  }
+
+  function doLogout() {
+    token = '';
+    sessionStorage.removeItem('admin_token');
+    clearInterval(refreshTimer);
+    document.getElementById('dashboard-screen').style.display = 'none';
+    document.getElementById('login-screen').style.display = 'flex';
+    document.getElementById('password').value = '';
+  }
+
+  function showDashboard() {
+    document.getElementById('login-screen').style.display = 'none';
+    document.getElementById('dashboard-screen').style.display = 'block';
+    loadDashboard();
+    clearInterval(refreshTimer);
+    refreshTimer = setInterval(loadDashboard, 60000);
+    let countdown = 60;
+    setInterval(() => {
+      countdown--;
+      if (countdown <= 0) countdown = 60;
+      document.getElementById('refresh-info').textContent = 'Next refresh in ' + countdown + 's';
+    }, 1000);
+  }
+
+  async function loadDashboard() {
+    const dot = document.getElementById('status-dot');
+    const statusText = document.getElementById('status-text');
+    statusText.textContent = 'Fetching data…';
+
+    try {
+      const res = await fetch(API + '/api/v1/admin/dashboard', {
+        headers: { 'Authorization': 'Bearer ' + token },
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        doLogout();
+        return;
+      }
+
+      if (!res.ok) throw new Error('Server error ' + res.status);
+
+      const d = await res.json();
+      renderDashboard(d);
+
+      dot.className = 'status-dot';
+      statusText.textContent = 'Connected — data live';
+
+    } catch (e) {
+      dot.className = 'status-dot error';
+      statusText.textContent = 'Could not reach server: ' + e.message;
+    }
+  }
+
+  function renderDashboard(d) {
+    const totalPaid = (d.classic_users || 0) + (d.essential_users || 0) + (d.premium_users || 0);
+
+    document.getElementById('users-grid').innerHTML = `
+      <div class="stat-card">
+        <div class="stat-label">Total registered</div>
+        <div class="stat-value">${fmt(d.total_registered_users)}</div>
+        <div class="stat-sub">${fmt(totalPaid)} paid · ${fmt((d.active_free_users||0) + (d.expired_free_users||0))} free</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Active free</div>
+        <div class="stat-value">${fmt(d.active_free_users)}</div>
+        <div class="stat-badge" style="background:var(--green-bg);color:var(--green-text)">In trial</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Expired free</div>
+        <div class="stat-value">${fmt(d.expired_free_users)}</div>
+        <div class="stat-badge" style="background:var(--red-bg);color:var(--red-text)">Trial ended</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Classic</div>
+        <div class="stat-value">${fmt(d.classic_users)}</div>
+        <div class="stat-badge" style="background:var(--blue-bg);color:var(--blue-text)">100 GB</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Essential</div>
+        <div class="stat-value">${fmt(d.essential_users)}</div>
+        <div class="stat-badge" style="background:var(--teal-bg);color:var(--teal-text)">200 GB</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Premium</div>
+        <div class="stat-value">${fmt(d.premium_users)}</div>
+        <div class="stat-badge" style="background:var(--purple-bg);color:var(--purple-text)">300 GB</div>
+      </div>
+    `;
+
+    const tiers = [
+      { key: 'free',      label: 'Free',      used: d.storage_used_by_free_bytes },
+      { key: 'classic',   label: 'Classic',   used: d.storage_used_by_classic_bytes },
+      { key: 'essential', label: 'Essential', used: d.storage_used_by_essential_bytes },
+      { key: 'premium',   label: 'Premium',   used: d.storage_used_by_premium_bytes },
+    ];
+
+    document.getElementById('storage-grid').innerHTML = tiers.map(t => {
+      const c = tierColor(t.key);
+      const qb = quotaBytes(t.key);
+      const pct = fmtPct(t.used, qb);
+      const userCount = d[t.key + '_users'] || d['active_free_users'] + d['expired_free_users'];
+      const userKey = t.key === 'free'
+        ? (d.active_free_users || 0) + (d.expired_free_users || 0)
+        : d[t.key + '_users'] || 0;
+      return `
+        <div class="storage-card">
+          <div class="storage-card-header">
+            <div class="storage-tier-name">${t.label}</div>
+            <div class="tier-pill" style="${c.pill}">${quotaGB(t.key)} GB quota</div>
+          </div>
+          <div class="storage-used">${fmtBytes(t.used)}</div>
+          <div class="storage-quota">${pct}% used · ${fmt(userKey)} users</div>
+          <div class="progress-bar">
+            <div class="progress-fill" style="width:${pct}%;background:${c.bar}"></div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    document.getElementById('files-grid').innerHTML = `
+      <div class="stat-card">
+        <div class="stat-label">Total files</div>
+        <div class="stat-value">${fmt(d.total_files)}</div>
+        <div class="stat-sub">Platform wide</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">In trash</div>
+        <div class="stat-value">${fmt(d.files_in_trash)}</div>
+        <div class="stat-sub">Awaiting deletion</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Pending deletion</div>
+        <div class="stat-value">${fmt(d.files_pending_deletion)}</div>
+        <div class="stat-badge" style="background:var(--red-bg);color:var(--red-text)">TTL expired</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Blocked uploads</div>
+        <div class="stat-value">${fmt(d.blocked_upload_attempts)}</div>
+        <div class="stat-sub">Dangerous extensions</div>
+      </div>
+    `;
+
+    const ts = d.generated_at ? new Date(d.generated_at).toLocaleString() : '';
+    document.getElementById('generated-at').textContent = ts ? 'Data generated at ' + ts : '';
+  }
+
+  document.getElementById('password').addEventListener('keydown', e => {
+    if (e.key === 'Enter') doLogin();
+  });
+
+  document.getElementById('username').addEventListener('keydown', e => {
+    if (e.key === 'Enter') document.getElementById('password').focus();
+  });
+
+  if (token) showDashboard();
+</script>
+</body>
+</html>

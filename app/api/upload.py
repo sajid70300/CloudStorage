@@ -1,0 +1,157 @@
+"""
+app/api/upload.py
+──────────────────
+Upload flow:
+  POST /upload/request  → validate everything, return presigned B2 URL
+  POST /upload/confirm  → Android confirms after uploading to B2
+"""
+from __future__ import annotations
+
+import os
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth import get_current_user
+from app.config import settings
+from app.database import get_db, AsyncSessionLocal
+from app.exceptions import (
+    BlockedExtensionError, DailyUploadLimitError, FileSizeLimitError,
+    FileNotFoundError, StorageQuotaExceededError, TrialExpiredError,
+    UploadVerificationError,
+)
+from app.models import File, FileStatus, User, UserTier
+from app.schemas import (
+    ConfirmUploadRequest, ConfirmUploadResponse,
+    UploadPermissionResponse, UploadRequestSchema,
+)
+from app import storage
+
+router = APIRouter(prefix="/upload", tags=["Upload"])
+
+
+@router.post("/request", response_model=UploadPermissionResponse, status_code=201)
+async def request_upload(
+    data: UploadRequestSchema,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Step 1 — Android sends filename, file_size, mime_type.
+    FastAPI validates everything then returns a 30-min presigned PUT URL.
+    File bytes never touch FastAPI.
+    """
+    # 1. Extension check (all tiers)
+    ext = ("." + data.filename.rsplit(".", 1)[-1].lower()) if "." in data.filename else ""
+    if ext in settings.BLOCKED_EXTENSIONS:
+        # Increment platform-wide blocked upload counter.
+        # Must use its OWN session and commit immediately — the main request
+        # session will be rolled back when BlockedExtensionError is raised,
+        # which would undo any writes made on that session.
+        from sqlalchemy import update
+        from app.models import PlatformStats
+        async with AsyncSessionLocal() as counter_session:
+            await counter_session.execute(
+                update(PlatformStats)
+                .where(PlatformStats.id == 1)
+                .values(blocked_upload_attempts=PlatformStats.blocked_upload_attempts + 1)
+            )
+            await counter_session.commit()
+        raise BlockedExtensionError(ext)
+
+    # 2. Free-tier limits
+    if current_user.tier == UserTier.FREE:
+        if current_user.trial_expired:
+            raise TrialExpiredError()
+        if data.file_size > settings.FREE_MAX_FILE_BYTES:
+            raise FileSizeLimitError()
+        if current_user.daily_upload_bytes + data.file_size > settings.FREE_DAILY_UPLOAD_BYTES:
+            raise DailyUploadLimitError()
+
+    # 3. Storage quota (all tiers)
+    quota = settings.storage_quota_bytes(current_user.tier.value)
+    if current_user.storage_used_bytes + data.file_size > quota:
+        raise StorageQuotaExceededError()
+
+    # 4. Build B2 key and generate presigned URL
+    stored_filename = storage.make_stored_filename(data.filename)
+    b2_key          = storage.build_originals_key(current_user.id, stored_filename)
+    upload_url      = storage.presigned_upload_url(b2_key, data.mime_type, data.file_size)
+
+    # 5. Create PENDING file record
+    now = datetime.now(timezone.utc)
+    file_record = File(
+        owner_id=current_user.id,
+        original_filename=data.filename,
+        stored_filename=stored_filename,
+        file_extension=os.path.splitext(data.filename)[-1].lower() or "",
+        mime_type=data.mime_type,
+        size_bytes=data.file_size,
+        b2_key=b2_key,
+        status=FileStatus.PENDING,
+        upload_confirmed=False,
+        presigned_expires_at=now + timedelta(seconds=settings.B2_PRESIGNED_UPLOAD_EXPIRY),
+    )
+    db.add(file_record)
+    await db.flush()
+
+    return UploadPermissionResponse(
+        file_id=file_record.id,
+        upload_url=upload_url,
+        b2_key=b2_key,
+        expires_in=settings.B2_PRESIGNED_UPLOAD_EXPIRY,
+    )
+
+
+@router.post("/confirm", response_model=ConfirmUploadResponse)
+async def confirm_upload(
+    data: ConfirmUploadRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Step 2 — Android calls this after successfully uploading to B2.
+    FastAPI verifies the file exists on B2, marks it ACTIVE, updates counters.
+    """
+    file_record = await db.get(File, data.file_id)
+    if not file_record or file_record.owner_id != current_user.id:
+        raise FileNotFoundError()
+
+    # Idempotent — already confirmed
+    if file_record.status == FileStatus.ACTIVE:
+        return ConfirmUploadResponse(file_id=file_record.id)
+
+    # Verify file actually landed on B2
+    try:
+        meta = storage.verify_file_exists(file_record.b2_key)
+    except Exception:
+        raise UploadVerificationError()
+
+    # Update file record
+    file_record.status           = FileStatus.ACTIVE
+    file_record.upload_confirmed = True
+    if data.b2_file_id:
+        file_record.b2_file_id   = data.b2_file_id
+    if meta.get("size"):
+        file_record.size_bytes   = meta["size"]
+    db.add(file_record)
+
+    # Update user storage counters
+    from sqlalchemy import update
+    from app.models import User as UserModel
+    await db.execute(
+        update(UserModel)
+        .where(UserModel.id == current_user.id)
+        .values(storage_used_bytes=UserModel.storage_used_bytes + file_record.size_bytes)
+    )
+    if current_user.tier == UserTier.FREE:
+        await db.execute(
+            update(UserModel)
+            .where(UserModel.id == current_user.id)
+            .values(daily_upload_bytes=UserModel.daily_upload_bytes + file_record.size_bytes)
+        )
+
+    await db.flush()
+    return ConfirmUploadResponse(file_id=file_record.id)

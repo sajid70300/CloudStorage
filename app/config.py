@@ -1,0 +1,150 @@
+"""
+app/config.py
+──────────────
+Central configuration — reads from .env file.
+All settings validated at startup; missing required values raise immediately.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import List, Optional
+
+from pydantic import field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # ── App ──────────────────────────────────────────────────────
+    APP_ENV: str = "development"
+    APP_NAME: str = "CloudStorage"
+    APP_VERSION: str = "1.0.0"
+    DEBUG: bool = False
+    SECRET_KEY: str
+
+    ALLOWED_ORIGINS: List[str] = ["*"]
+
+    # ── Database ─────────────────────────────────────────────────
+    DATABASE_URL: str
+    DATABASE_URL_SYNC: str
+    DB_POOL_SIZE: int = 20
+    DB_MAX_OVERFLOW: int = 40
+    DB_POOL_TIMEOUT: int = 30
+
+    # ── Redis / Celery ───────────────────────────────────────────
+    REDIS_URL: str = "redis://localhost:6379/0"
+    CELERY_BROKER_URL: str = "redis://localhost:6379/1"
+    CELERY_RESULT_BACKEND: str = "redis://localhost:6379/2"
+
+    # ── JWT ──────────────────────────────────────────────────────
+    JWT_SECRET_KEY: str
+    JWT_ALGORITHM: str = "HS256"
+    JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+
+    # ── Admin ────────────────────────────────────────────────────
+    ADMIN_SECRET_KEY: str
+    ADMIN_TOKEN_EXPIRE_MINUTES: int = 480
+
+    # ── Backblaze B2 ─────────────────────────────────────────────
+    B2_APPLICATION_KEY_ID: str
+    B2_APPLICATION_KEY: str
+    B2_BUCKET_NAME: str
+    B2_BUCKET_ID: str
+    B2_ENDPOINT_URL: str
+    B2_REGION: str = "us-west-004"
+    B2_PRESIGNED_UPLOAD_EXPIRY: int = 1800   # 30 min
+    B2_SIGNED_STREAM_EXPIRY: int = 900        # 15 min
+
+    # ── Cloudflare (optional — blank = use B2 direct) ────────────
+    CDN_BASE_URL: Optional[str] = None
+    CF_ACCOUNT_ID: Optional[str] = None
+    CF_API_TOKEN: Optional[str] = None
+
+    # ── Firebase ─────────────────────────────────────────────────
+    FIREBASE_CREDENTIALS_PATH: str = "./firebase-service-account.json"
+
+    # ── Sentry ───────────────────────────────────────────────────
+    SENTRY_DSN: Optional[str] = None
+
+    # ── Rate Limiting ────────────────────────────────────────────
+    RATE_LIMIT_PER_MINUTE: int = 60
+    RATE_LIMIT_UPLOAD_PER_MINUTE: int = 20
+
+    # ── Business rules — storage quotas (bytes) ──────────────────
+    FREE_STORAGE_BYTES: int      = 100 * 1024 ** 3   # 100 GB
+    CLASSIC_STORAGE_BYTES: int   = 100 * 1024 ** 3   # 100 GB
+    ESSENTIAL_STORAGE_BYTES: int = 200 * 1024 ** 3   # 200 GB
+    PREMIUM_STORAGE_BYTES: int   = 300 * 1024 ** 3   # 300 GB
+
+    FREE_DAILY_UPLOAD_BYTES: int = 5 * 1024 ** 3     # 5 GB / day
+    FREE_MAX_FILE_BYTES: int     = 1 * 1024 ** 3     # 1 GB / file
+
+    # ── Trial timeline (days) ────────────────────────────────────
+    FREE_TRIAL_DAYS: int            = 30
+    FREE_TRIAL_WARN_DAY_1: int      = 25
+    FREE_TRIAL_WARN_DAY_2: int      = 28
+    FREE_TRASH_FINAL_WARN_DAY: int  = 37
+    FREE_TRASH_DELETE_DAY: int      = 38
+    PAID_TRASH_RETENTION_DAYS: int  = 7
+
+    # ── Blocked file extensions ──────────────────────────────────
+    BLOCKED_EXTENSIONS: List[str] = [
+        ".exe", ".bat", ".cmd", ".com", ".pif", ".scr", ".msi",
+        ".sh", ".ps1", ".vbs", ".js", ".jar", ".py", ".rb",
+        ".dll", ".sys", ".drv",
+        ".apk", ".dmg", ".ipa",
+    ]
+
+    # ── B2 path prefixes ─────────────────────────────────────────
+    B2_ORIGINALS_PREFIX: str = "originals"
+    B2_TRASH_PREFIX: str     = "trash"
+
+    @field_validator("APP_ENV")
+    @classmethod
+    def validate_env(cls, v: str) -> str:
+        allowed = {"development", "staging", "production"}
+        if v not in allowed:
+            raise ValueError(f"APP_ENV must be one of {allowed}")
+        return v
+
+    @model_validator(mode="after")
+    def validate_secrets(self) -> "Settings":
+        if len(self.SECRET_KEY) < 32:
+            raise ValueError("SECRET_KEY must be at least 32 characters")
+        if len(self.JWT_SECRET_KEY) < 32:
+            raise ValueError("JWT_SECRET_KEY must be at least 32 characters")
+        return self
+
+    @property
+    def is_production(self) -> bool:
+        return self.APP_ENV == "production"
+
+    @property
+    def cdn_base_url(self) -> str:
+        """Returns CDN URL in production, direct B2 endpoint in dev."""
+        if self.CDN_BASE_URL:
+            return self.CDN_BASE_URL.rstrip("/")
+        return self.B2_ENDPOINT_URL.rstrip("/")
+
+    def storage_quota_bytes(self, tier: str) -> int:
+        return {
+            "free":      self.FREE_STORAGE_BYTES,
+            "classic":   self.CLASSIC_STORAGE_BYTES,
+            "essential": self.ESSENTIAL_STORAGE_BYTES,
+            "premium":   self.PREMIUM_STORAGE_BYTES,
+        }.get(tier.lower(), self.FREE_STORAGE_BYTES)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

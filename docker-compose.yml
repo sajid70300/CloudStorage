@@ -1,0 +1,93 @@
+version: "3.9"
+
+services:
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: cs_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    # No ports exposed — only accessible inside Docker network.
+    # api and celery connect via internal hostname "postgres".
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: cs_redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    # No ports exposed — only accessible inside Docker network.
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Migration runner ────────────────────────────────────────────────────────
+  # Runs once on every deploy — applies any pending Alembic migrations
+  # before the API starts. Exits with code 0 when done.
+  # api and celery services depend on this completing successfully.
+  migrate:
+    build: .
+    container_name: cs_migrate
+    restart: "no"           # run once and exit — never restart
+    env_file: .env
+    depends_on:
+      postgres: { condition: service_healthy }
+    volumes:
+      - ./firebase-service-account.json:/app/firebase-service-account.json:ro
+    command: alembic upgrade head
+
+  api:
+    build: .
+    container_name: cs_api
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8000:8000"         # only the API port is exposed to the outside
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+      migrate:  { condition: service_completed_successfully }
+    volumes:
+      - ./firebase-service-account.json:/app/firebase-service-account.json:ro
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --workers 4
+
+  celery_worker:
+    build: .
+    container_name: cs_celery_worker
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+      migrate:  { condition: service_completed_successfully }
+    volumes:
+      - ./firebase-service-account.json:/app/firebase-service-account.json:ro
+    command: celery -A celery_app.celery_app worker --loglevel=info --concurrency=4
+
+  celery_beat:
+    build: .
+    container_name: cs_celery_beat
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+      migrate:  { condition: service_completed_successfully }
+    command: celery -A celery_app.celery_app beat --loglevel=info
+
+volumes:
+  postgres_data:
+  redis_data:

@@ -1,0 +1,44 @@
+# ── Environment ───────────────────────────────────────────────────
+.env
+.env.*
+
+# ── Python ────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# ── Virtual environments ──────────────────────────────────────────
+myenv/
+venv/
+env/
+.venv/
+
+# ── pytest / coverage ─────────────────────────────────────────────
+.pytest_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# ── Alembic ───────────────────────────────────────────────────────
+# Keep migrations, ignore generated cache
+alembic/__pycache__/
+
+# ── Firebase ──────────────────────────────────────────────────────
+firebase-service-account.json
+
+# ── Docker ────────────────────────────────────────────────────────
+.dockerignore
+
+# ── Logs ──────────────────────────────────────────────────────────
+*.log
+logs/
+
+# ── IDE / OS ──────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
