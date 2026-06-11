@@ -9,3 +9,48 @@ Step 3 — Review the generated file in alembic/versions/ — always check it be
 Step 4 — Apply it:
 
 bashalembic upgrade head
+
+
+
+
+
+## Real time logs
+
+
+
+## API logs
+
+docker compose logs -f api
+
+
+## Celery Worker Logs
+
+docker compose logs -f celery_worker
+
+
+## Celery Beat Logs 
+
+docker compose logs -f celery_beat
+
+
+### All services at once
+
+docker compose logs -f
+or
+docker compose logs -f --tail=50
+
+
+## Specific service last 100 lines
+
+docker compose logs --tail=100 api
+docker compose logs --tail=100 celery_worker
+
+
+
+
+
+## After making changes anywhere in the code just
+
+git pull
+
+docker compose up --build -d

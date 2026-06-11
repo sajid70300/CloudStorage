@@ -39,3 +39,5 @@ logs/
 *.swo
 .DS_Store
 Thumbs.db
+
+commands.txt
