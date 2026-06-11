@@ -31,3 +31,6 @@ sentry-sdk[fastapi]==2.19.0
 slowapi==0.1.9
 python-dateutil==2.9.0
 pytz==2024.2
+
+alembic==1.14.0
+aiosqlite==0.20.0
