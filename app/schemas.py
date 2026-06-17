@@ -62,7 +62,18 @@ class UserResponse(BaseModel):
     daily_upload_limit_bytes: Optional[int]
     trial_expires_at: Optional[datetime]
     trial_expired: bool
+    # Subscription fields — None for free-tier users
+    subscription_expires_at: Optional[datetime]
+    play_product_id: Optional[str]
     created_at: datetime
+
+
+class StorageCategoryBreakdown(BaseModel):
+    images_bytes: int
+    videos_bytes: int
+    audio_bytes: int
+    documents_bytes: int
+    other_bytes: int
 
 
 class StorageStatsResponse(BaseModel):
@@ -71,6 +82,7 @@ class StorageStatsResponse(BaseModel):
     storage_used_percent: float
     daily_upload_bytes: int
     daily_upload_limit_bytes: Optional[int]
+    breakdown: StorageCategoryBreakdown
 
 
 class UpgradeTierRequest(BaseModel):
@@ -135,6 +147,7 @@ class FileResponse(BaseModel):
     mime_type: str
     size_bytes: int
     status: str
+    stream_url: Optional[str] = None   # populated in list_files; None in list_trash
     trashed_at: Optional[datetime]
     trash_delete_at: Optional[datetime]
     created_at: datetime
@@ -157,6 +170,39 @@ class DeleteFileResponse(BaseModel):
 class RestoreFileResponse(BaseModel):
     file_id: UUID
     message: str
+
+
+class DeleteAccountResponse(BaseModel):
+    message: str
+
+
+# ── Payments ──────────────────────────────────────────────────────────────────
+class VerifyPurchaseRequest(BaseModel):
+    """
+    Android sends this immediately after a successful Google Play purchase.
+
+    Fields:
+      purchase_token  — the token from Google Play's BillingClient.
+                        Stays the same for the entire lifetime of the
+                        subscription (all renewals). Changes only when the
+                        user cancels and re-subscribes.
+      play_product_id — the subscription product ID defined in Google Play
+                        Console, e.g. "plan_classic_monthly",
+                        "plan_premium_yearly".
+    """
+    purchase_token:  str = Field(..., min_length=10, max_length=1024)
+    play_product_id: str = Field(..., min_length=3,  max_length=256)
+
+
+class VerifyPurchaseResponse(BaseModel):
+    """
+    Returned after the backend successfully verifies the purchase with
+    Google Play and upgrades the user's tier.
+    """
+    message:                 str
+    tier:                    str
+    play_product_id:         str
+    subscription_expires_at: datetime   # full datetime so QA can test with same date, different time
 
 
 # ── Admin ─────────────────────────────────────────────────────────────────────

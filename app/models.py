@@ -86,6 +86,20 @@ class User(Base):
     # Upgrade tracking
     upgraded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    # Google Play subscription — only set for paid (classic/essential/premium) users.
+    # purchase_token  : the token Google Play gives on first purchase. Stays the same across
+    #                   all auto-renewals for the same subscription. Changes only if the user
+    #                   cancels and re-subscribes (treated as a brand-new subscription).
+    # play_product_id : the Play product/subscription ID, e.g. "plan_premium_monthly".
+    #                   Stored so we know which product to query when verifying.
+    # subscription_expires_at : local cache of the expiry timestamp returned by the Play API.
+    #                   Updated each time we verify. The Celery task checks this first and
+    #                   only calls the Play API when this datetime has passed — avoids
+    #                   hitting Google on every request.
+    purchase_token:           Mapped[str | None]      = mapped_column(String(1024), nullable=True)
+    play_product_id:          Mapped[str | None]      = mapped_column(String(256),  nullable=True)
+    subscription_expires_at:  Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
@@ -93,9 +107,10 @@ class User(Base):
     device_tokens: Mapped[list["DeviceToken"]] = relationship("DeviceToken", back_populates="user",   lazy="select")
 
     __table_args__ = (
-        Index("ix_users_tier_status",   "tier", "status"),
-        Index("ix_users_trial_expires", "trial_expires_at"),
-        Index("ix_users_google_uid",    "google_uid"),
+        Index("ix_users_tier_status",        "tier", "status"),
+        Index("ix_users_trial_expires",      "trial_expires_at"),
+        Index("ix_users_google_uid",         "google_uid"),
+        Index("ix_users_sub_expires",        "subscription_expires_at"),
     )
 
 

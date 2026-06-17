@@ -2,18 +2,27 @@
 tests/test_users.py
 ────────────────────
 Tests for:
-  GET  /api/v1/users/me          — profile
-  GET  /api/v1/users/me/storage  — storage stats
-  POST /api/v1/users/me/upgrade  — tier upgrade
+  GET    /api/v1/users/me          — profile
+  GET    /api/v1/users/me/storage  — storage stats with category breakdown
+  POST   /api/v1/users/me/upgrade  — tier upgrade
+  DELETE /api/v1/users/me          — delete account
 
 Covers:
   - Profile returns correct tier/status/quota
   - Storage stats: correct percentage calculation
+  - Storage stats: breakdown field present with all 5 categories
+  - Storage stats: category bytes computed correctly from mime_type
+  - Storage stats: other_bytes catches uncategorised files
+  - Storage stats: free user has daily limit, paid user does not
   - Upgrade: free → classic/essential/premium
   - Upgrade: correct quota applied per new tier
   - Upgrade mid-trash window (Day 30–37): all trashed files restored
   - Upgrade: trial_expired set to False after upgrade
   - Upgrade: non-expired free user still upgrades cleanly
+  - Delete account: user row removed from DB
+  - Delete account: all B2 files deleted via batch_delete
+  - Delete account: only ACTIVE and TRASH files sent to B2 delete
+  - Delete account: returns 401 without auth
   - All endpoints require auth
 """
 from __future__ import annotations
@@ -92,6 +101,175 @@ async def test_storage_stats_correct_percentage(client, db_session):
 
 
 @pytest.mark.asyncio
+async def test_storage_stats_breakdown_field_present(client, db_session):
+    """Response must include a breakdown object with all 5 category fields."""
+    user = await _create_user(db_session, tier=UserTier.FREE)
+
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    body = resp.json()
+
+    assert "breakdown" in body
+    breakdown = body["breakdown"]
+    assert "images_bytes"    in breakdown
+    assert "videos_bytes"    in breakdown
+    assert "audio_bytes"     in breakdown
+    assert "documents_bytes" in breakdown
+    assert "other_bytes"     in breakdown
+
+
+@pytest.mark.asyncio
+async def test_storage_stats_breakdown_all_zeros_when_no_files(client, db_session):
+    """User with no files must have all breakdown categories at zero."""
+    user = await _create_user(db_session, tier=UserTier.FREE)
+
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    breakdown = resp.json()["breakdown"]
+    assert breakdown["images_bytes"]    == 0
+    assert breakdown["videos_bytes"]    == 0
+    assert breakdown["audio_bytes"]     == 0
+    assert breakdown["documents_bytes"] == 0
+    assert breakdown["other_bytes"]     == 0
+
+
+@pytest.mark.asyncio
+async def test_storage_stats_breakdown_images_counted(client, db_session):
+    """image/jpeg files must be counted under images_bytes."""
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    # _create_file uses mime_type="image/jpeg" by default
+    await _create_file(db_session, owner=user, size_bytes=10 * ONE_MB)
+    await _create_file(db_session, owner=user, size_bytes=5  * ONE_MB)
+
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    breakdown = resp.json()["breakdown"]
+    assert breakdown["images_bytes"]    == 15 * ONE_MB
+    assert breakdown["videos_bytes"]    == 0
+    assert breakdown["audio_bytes"]     == 0
+    assert breakdown["documents_bytes"] == 0
+
+
+@pytest.mark.asyncio
+async def test_storage_stats_breakdown_videos_counted(client, db_session):
+    """video/mp4 files must be counted under videos_bytes."""
+    from app.models import File
+    import uuid
+
+    user = await _create_user(db_session, tier=UserTier.FREE)
+
+    # Create a video file directly — _create_file defaults to image/jpeg
+    stored = f"{uuid.uuid4()}.mp4"
+    b2_key = f"originals/{user.id}/{stored}"
+    f = File(
+        owner_id=user.id,
+        original_filename="video.mp4",
+        stored_filename=stored,
+        file_extension=".mp4",
+        mime_type="video/mp4",
+        size_bytes=50 * ONE_MB,
+        b2_key=b2_key,
+        status=FileStatus.ACTIVE,
+        upload_confirmed=True,
+    )
+    db_session.add(f)
+    await db_session.commit()
+
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    breakdown = resp.json()["breakdown"]
+    assert breakdown["videos_bytes"]    == 50 * ONE_MB
+    assert breakdown["images_bytes"]    == 0
+    assert breakdown["audio_bytes"]     == 0
+    assert breakdown["documents_bytes"] == 0
+
+
+@pytest.mark.asyncio
+async def test_storage_stats_breakdown_documents_counted(client, db_session):
+    """application/pdf files must be counted under documents_bytes."""
+    from app.models import File
+    import uuid
+
+    user = await _create_user(db_session, tier=UserTier.FREE)
+
+    stored = f"{uuid.uuid4()}.pdf"
+    b2_key = f"originals/{user.id}/{stored}"
+    f = File(
+        owner_id=user.id,
+        original_filename="report.pdf",
+        stored_filename=stored,
+        file_extension=".pdf",
+        mime_type="application/pdf",
+        size_bytes=2 * ONE_MB,
+        b2_key=b2_key,
+        status=FileStatus.ACTIVE,
+        upload_confirmed=True,
+    )
+    db_session.add(f)
+    await db_session.commit()
+
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    breakdown = resp.json()["breakdown"]
+    assert breakdown["documents_bytes"] == 2 * ONE_MB
+    assert breakdown["images_bytes"]    == 0
+    assert breakdown["videos_bytes"]    == 0
+    assert breakdown["audio_bytes"]     == 0
+
+
+@pytest.mark.asyncio
+async def test_storage_stats_breakdown_other_bytes_catches_uncategorised(client, db_session):
+    """Files with mime_type not matching any category go into other_bytes."""
+    from app.models import File
+    import uuid
+
+    zip_size = 20 * ONE_MB
+    # storage_used_bytes must match so other_bytes calculation is correct
+    user = await _create_user(db_session, tier=UserTier.FREE, storage_used_bytes=zip_size)
+
+    stored = f"{uuid.uuid4()}.zip"
+    b2_key = f"originals/{user.id}/{stored}"
+    f = File(
+        owner_id=user.id,
+        original_filename="archive.zip",
+        stored_filename=stored,
+        file_extension=".zip",
+        mime_type="application/zip",
+        size_bytes=zip_size,
+        b2_key=b2_key,
+        status=FileStatus.ACTIVE,
+        upload_confirmed=True,
+    )
+    db_session.add(f)
+    await db_session.commit()
+
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    breakdown = resp.json()["breakdown"]
+    assert breakdown["other_bytes"]     == zip_size
+    assert breakdown["images_bytes"]    == 0
+    assert breakdown["videos_bytes"]    == 0
+    assert breakdown["audio_bytes"]     == 0
+    assert breakdown["documents_bytes"] == 0
+
+
+@pytest.mark.asyncio
+async def test_storage_stats_breakdown_trashed_files_not_counted(client, db_session):
+    """TRASH files must NOT appear in the category breakdown — only ACTIVE files counted."""
+    from datetime import datetime, timezone
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+
+    # Active image file
+    await _create_file(db_session, owner=user, size_bytes=10 * ONE_MB, status=FileStatus.ACTIVE)
+    # Trashed image file — must NOT be counted in breakdown
+    await _create_file(
+        db_session, owner=user, size_bytes=99 * ONE_MB, status=FileStatus.TRASH,
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    breakdown = resp.json()["breakdown"]
+    # Only the 10 MB active file should appear
+    assert breakdown["images_bytes"] == 10 * ONE_MB
+
+
+@pytest.mark.asyncio
 async def test_storage_stats_free_user_has_daily_limit(client, db_session):
     """Free user storage stats include daily_upload_limit_bytes."""
     user = await _create_user(db_session, tier=UserTier.FREE)
@@ -160,7 +338,6 @@ async def test_upgrade_restores_trashed_files_in_trash_window(client, db_session
         trial_started_days_ago=32,   # Day 32 — in trash window
     )
 
-    # Create 3 trashed files simulating Day 30 auto-trash
     trashed_files = []
     for _ in range(3):
         f = await _create_file(
@@ -170,7 +347,6 @@ async def test_upgrade_restores_trashed_files_in_trash_window(client, db_session
         )
         trashed_files.append(f)
 
-    # Mock B2 restore (copy + delete)
     mock_b2 = MagicMock()
     mock_b2.copy_object.return_value   = {}
     mock_b2.delete_object.return_value = {}
@@ -186,7 +362,6 @@ async def test_upgrade_restores_trashed_files_in_trash_window(client, db_session
 
     assert resp.status_code == 200, resp.text
 
-    # All 3 files must now be ACTIVE with originals/ key
     async with AsyncSessionLocal() as s:
         for f in trashed_files:
             refreshed = await s.get(File, f.id)
@@ -197,15 +372,8 @@ async def test_upgrade_restores_trashed_files_in_trash_window(client, db_session
 
 @pytest.mark.asyncio
 async def test_upgrade_does_not_restore_files_if_not_in_trash_window(client, db_session):
-    """
-    Upgrade of a non-expired free user does NOT touch any files.
-    (No trash window = no restore logic runs.)
-    """
-    from app.database import AsyncSessionLocal
-    from app.models import File
-
+    """Upgrade of a non-expired free user does NOT touch any files."""
     user = await _create_user(db_session, tier=UserTier.FREE, trial_expired=False)
-
     resp = await client.post("/api/v1/users/me/upgrade",
                              json={"tier": "premium"},
                              headers=_auth_headers(user))
@@ -226,3 +394,116 @@ async def test_upgrade_invalid_tier_returns_422(client, db_session):
                              json={"tier": "ultra"},
                              headers=_auth_headers(user))
     assert resp.status_code == 422
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Delete Account
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_delete_account_removes_user_from_db(client, db_session):
+    """After delete, the user row must no longer exist in the database."""
+    from app.database import AsyncSessionLocal
+    from app.models import User
+
+    user    = await _create_user(db_session, tier=UserTier.FREE)
+    user_id = user.id
+
+    with patch("app.storage.get_b2_client", return_value=MagicMock()):
+        resp = await client.delete("/api/v1/users/me", headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    assert "permanently deleted" in resp.json()["message"]
+
+    async with AsyncSessionLocal() as s:
+        gone = await s.get(User, user_id)
+        assert gone is None
+
+
+@pytest.mark.asyncio
+async def test_delete_account_calls_b2_batch_delete_for_active_files(client, db_session):
+    """All ACTIVE files must be sent to B2 for deletion."""
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    f1   = await _create_file(db_session, owner=user, status=FileStatus.ACTIVE)
+    f2   = await _create_file(db_session, owner=user, status=FileStatus.ACTIVE)
+
+    mock_b2 = MagicMock()
+    mock_b2.delete_objects.return_value = {}
+
+    with patch("app.storage.get_b2_client", return_value=mock_b2):
+        resp = await client.delete("/api/v1/users/me", headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    # delete_objects is called by batch_delete
+    mock_b2.delete_objects.assert_called_once()
+    deleted_keys = {
+        obj["Key"]
+        for call in mock_b2.delete_objects.call_args_list
+        for obj in call.kwargs.get("Delete", {}).get("Objects", [])
+    }
+    assert f1.b2_key in deleted_keys
+    assert f2.b2_key in deleted_keys
+
+
+@pytest.mark.asyncio
+async def test_delete_account_includes_trash_files_in_b2_delete(client, db_session):
+    """TRASH files must also be deleted from B2 — they still occupy storage."""
+    now  = datetime.now(timezone.utc)
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    f    = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH,
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    mock_b2 = MagicMock()
+    mock_b2.delete_objects.return_value = {}
+
+    with patch("app.storage.get_b2_client", return_value=mock_b2):
+        resp = await client.delete("/api/v1/users/me", headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    mock_b2.delete_objects.assert_called_once()
+    deleted_keys = {
+        obj["Key"]
+        for call in mock_b2.delete_objects.call_args_list
+        for obj in call.kwargs.get("Delete", {}).get("Objects", [])
+    }
+    assert f.b2_key in deleted_keys
+
+
+@pytest.mark.asyncio
+async def test_delete_account_no_b2_call_when_no_files(client, db_session):
+    """User with no files triggers no B2 call — batch_delete skips empty list."""
+    user = await _create_user(db_session, tier=UserTier.FREE)
+
+    mock_b2 = MagicMock()
+
+    with patch("app.storage.get_b2_client", return_value=mock_b2):
+        resp = await client.delete("/api/v1/users/me", headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    # delete_objects must NOT be called when there are no files
+    mock_b2.delete_objects.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_delete_account_skips_pending_and_deleted_files(client, db_session):
+    """PENDING and already-DELETED file records have nothing on B2 — must be excluded."""
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    await _create_file(db_session, owner=user, status=FileStatus.PENDING)
+    await _create_file(db_session, owner=user, status=FileStatus.DELETED)
+
+    mock_b2 = MagicMock()
+
+    with patch("app.storage.get_b2_client", return_value=mock_b2):
+        resp = await client.delete("/api/v1/users/me", headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    # No real B2 objects to delete — delete_objects must not be called
+    mock_b2.delete_objects.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_delete_account_requires_auth(client):
+    resp = await client.delete("/api/v1/users/me")
+    assert resp.status_code == 401

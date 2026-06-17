@@ -86,3 +86,20 @@ class UploadVerificationError(AppException):
 class StorageServiceError(AppException):
     error_code = "STORAGE_SERVICE_ERROR"
     def __init__(self, detail: str = "Storage service error. Please try again."): super().__init__(detail, status.HTTP_502_BAD_GATEWAY)
+
+
+# ── Payments ──────────────────────────────────────────────────────────────────
+class InvalidPurchaseTokenError(AppException):
+    error_code = "INVALID_PURCHASE_TOKEN"
+    def __init__(self): super().__init__(
+        "Purchase token could not be verified with Google Play. "
+        "Ensure the purchase was completed successfully.",
+        status.HTTP_400_BAD_REQUEST,
+    )
+
+class SubscriptionNotActiveError(AppException):
+    error_code = "SUBSCRIPTION_NOT_ACTIVE"
+    def __init__(self): super().__init__(
+        "The subscription is not in an active state on Google Play.",
+        status.HTTP_402_PAYMENT_REQUIRED,
+    )

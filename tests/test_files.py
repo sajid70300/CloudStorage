@@ -10,6 +10,8 @@ Tests for:
 
 Covers:
   - List files pagination
+  - List files: stream_url present and populated for active files
+  - List files: stream_url is None in trash list
   - Trash list hidden from free users
   - Stream URL generation (with CDN domain rewrite)
   - Stream URL: wrong owner rejected
@@ -39,6 +41,16 @@ from conftest import (
 )
 from app.models import FileStatus, UserTier
 
+# Reusable signed URL that the mock B2 client returns
+MOCK_STREAM_URL = "https://cdn.example.com/file?sig=abc"
+
+
+def _b2_stream_mock():
+    """Mock B2 client where generate_presigned_url always returns a signed URL."""
+    m = MagicMock()
+    m.generate_presigned_url.return_value = MOCK_STREAM_URL
+    return m
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # List Files
@@ -52,7 +64,9 @@ async def test_list_files_returns_only_active(client, db_session):
     f_pending = await _create_file(db_session, owner=user, status=FileStatus.PENDING)
     f_trash   = await _create_file(db_session, owner=user, status=FileStatus.TRASH)
 
-    resp = await client.get("/api/v1/files", headers=_auth_headers(user))
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files", headers=_auth_headers(user))
+
     assert resp.status_code == 200, resp.text
     body = resp.json()
     ids = [f["id"] for f in body["files"]]
@@ -68,7 +82,9 @@ async def test_list_files_only_returns_own_files(client, db_session):
     user_b = await _create_user(db_session, uid="uid-lb", email="lb@gmail.com")
     await _create_file(db_session, owner=user_b)
 
-    resp = await client.get("/api/v1/files", headers=_auth_headers(user_a))
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files", headers=_auth_headers(user_a))
+
     assert resp.status_code == 200
     assert resp.json()["total"] == 0
 
@@ -80,12 +96,50 @@ async def test_list_files_pagination(client, db_session):
     for _ in range(5):
         await _create_file(db_session, owner=user)
 
-    resp = await client.get("/api/v1/files?page=1&page_size=3", headers=_auth_headers(user))
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files?page=1&page_size=3", headers=_auth_headers(user))
+
     body = resp.json()
-    assert body["total"]     == 5
+    assert body["total"]      == 5
     assert len(body["files"]) == 3
-    assert body["page"]      == 1
-    assert body["page_size"] == 3
+    assert body["page"]       == 1
+    assert body["page_size"]  == 3
+
+
+@pytest.mark.asyncio
+async def test_list_files_stream_url_populated(client, db_session):
+    """Every active file in the list must have stream_url populated."""
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    await _create_file(db_session, owner=user, status=FileStatus.ACTIVE)
+    await _create_file(db_session, owner=user, status=FileStatus.ACTIVE)
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files", headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    for f in resp.json()["files"]:
+        # Assert stream_url is present and is a non-empty string.
+        # We do not assert the exact URL value because signed_stream_url()
+        # may rewrite the host via CDN_BASE_URL depending on env config.
+        assert f["stream_url"] is not None
+        assert isinstance(f["stream_url"], str)
+        assert len(f["stream_url"]) > 0
+
+
+@pytest.mark.asyncio
+async def test_list_files_signing_failure_returns_null_stream_url(client, db_session):
+    """If B2 signing fails for a file, stream_url is null — list still returns."""
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    await _create_file(db_session, owner=user, status=FileStatus.ACTIVE)
+
+    broken_mock = MagicMock()
+    broken_mock.generate_presigned_url.side_effect = Exception("B2 signing error")
+
+    with patch("app.storage.get_b2_client", return_value=broken_mock):
+        resp = await client.get("/api/v1/files", headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["files"][0]["stream_url"] is None
 
 
 @pytest.mark.asyncio
@@ -112,6 +166,22 @@ async def test_trash_list_returns_trashed_files_for_paid_user(client, db_session
     assert resp.status_code == 200
     ids = [x["id"] for x in resp.json()["files"]]
     assert str(f.id) in ids
+
+
+@pytest.mark.asyncio
+async def test_trash_list_stream_url_is_null(client, db_session):
+    """Trash list must NOT generate stream URLs — stream_url must be null."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH,
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/files/trash", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    for f in resp.json()["files"]:
+        assert f["stream_url"] is None
 
 
 @pytest.mark.asyncio
@@ -147,10 +217,10 @@ async def test_stream_url_returns_signed_url(client, db_session):
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert "stream_url"      in body
-    assert body["expires_in"]        == 900   # 15 minutes
-    assert body["content_type"]      == "image/jpeg"
-    assert body["file_size_bytes"]   == 5 * ONE_MB
+    assert "stream_url"            in body
+    assert body["expires_in"]      == 900   # 15 minutes
+    assert body["content_type"]    == "image/jpeg"
+    assert body["file_size_bytes"] == 5 * ONE_MB
 
 
 @pytest.mark.asyncio
@@ -249,7 +319,6 @@ async def test_paid_user_delete_moves_to_trash(client, db_session):
         assert f.status             == FileStatus.TRASH
         assert f.trashed_at         is not None
         assert f.trash_delete_at    is not None
-        # trash_delete_at should be ~7 days from now
         delta = f.trash_delete_at - f.trashed_at
         assert 6 <= delta.days <= 7
 

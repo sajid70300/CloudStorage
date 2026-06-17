@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     B2_ENDPOINT_URL: str
     B2_REGION: str = "us-west-004"
     B2_PRESIGNED_UPLOAD_EXPIRY: int = 1800   # 30 min
-    B2_SIGNED_STREAM_EXPIRY: int = 900        # 15 min
+    B2_SIGNED_STREAM_EXPIRY: int = 7200        # 2 hours
 
     # ── Cloudflare (optional — blank = use B2 direct) ────────────
     CDN_BASE_URL: Optional[str] = None
@@ -69,6 +69,15 @@ class Settings(BaseSettings):
 
     # ── Firebase ─────────────────────────────────────────────────
     FIREBASE_CREDENTIALS_PATH: str = "./firebase-service-account.json"
+
+    # ── Google Play Billing ──────────────────────────────────────
+    # Your Android app's package name, e.g. "com.yourcompany.cloudstorage".
+    # Used by the Play Developer API to scope subscription verification.
+    # The service account JSON that authenticates to the Play API is the
+    # same firebase-service-account.json (if granted Play API access),
+    # OR a separate file set via GOOGLE_SERVICE_ACCOUNT_PATH.
+    GOOGLE_PLAY_PACKAGE_NAME: str = ""
+    GOOGLE_SERVICE_ACCOUNT_PATH: str = "./google-service-account.json"
 
     # ── Sentry ───────────────────────────────────────────────────
     SENTRY_DSN: Optional[str] = None
@@ -148,3 +157,25 @@ def get_settings() -> Settings:
 
 
 settings = get_settings()
+
+
+# ── Google Play product ID → internal tier mapping ────────────────────────────
+# Defined here (not inside Settings) because it is code, not an env var.
+# Both payments.py (verify endpoint) and celery_app.py (expiry task) import
+# this — keeping it here prevents duplication and circular imports.
+#
+# Keys must match exactly the subscription product IDs you define in
+# Google Play Console → Monetize → Subscriptions.
+# Add or remove entries as you create products in the console.
+#
+# Format:  "play_product_id"  →  tier string matching UserTier enum values
+from app.models import UserTier   # imported here, after models are defined
+
+PLAY_PRODUCT_TO_TIER: dict[str, UserTier] = {
+    "plan_classic_monthly":   UserTier.CLASSIC,
+    "plan_classic_yearly":    UserTier.CLASSIC,
+    "plan_essential_monthly": UserTier.ESSENTIAL,
+    "plan_essential_yearly":  UserTier.ESSENTIAL,
+    "plan_premium_monthly":   UserTier.PREMIUM,
+    "plan_premium_yearly":    UserTier.PREMIUM,
+}

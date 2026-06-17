@@ -42,6 +42,7 @@ celery_app.conf.update(
         "cleanup-free-user-trash":      {"task": "celery_app.cleanup_free_user_trash",      "schedule": crontab(hour=4,  minute=0)},
         "reset-daily-upload-counters":  {"task": "celery_app.reset_daily_upload_counters",  "schedule": crontab(hour=0,  minute=1)},
         "cleanup-stale-pending":        {"task": "celery_app.cleanup_stale_pending_uploads","schedule": crontab(minute=30)},
+        "check-subscription-expiry":    {"task": "celery_app.check_subscription_expiry",    "schedule": crontab(hour=1,  minute=0)},
     },
 )
 
@@ -278,3 +279,111 @@ def cleanup_stale_pending_uploads(self):
     except Exception as exc:
         logger.error(f"[stale_pending] Task failed: {exc}")
         raise self.retry(exc=exc, countdown=120)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Task 6 — Subscription expiry checker  (daily 01:00 UTC)
+#
+# Logic:
+#   1. Find all paid users whose subscription_expires_at < now.
+#      These are users whose locally-cached expiry has passed.
+#   2. For each user, call the Google Play Developer API with their
+#      stored purchase_token to check the real current state.
+#   3. If the subscription renewed (is_active = True):
+#        → Update subscription_expires_at with the new expiry from Play.
+#        → User keeps their tier. No disruption.
+#   4. If the subscription is genuinely expired or cancelled:
+#        → Downgrade user to FREE tier.
+#        → Send a push notification.
+#        → Clear purchase_token and play_product_id.
+#
+# Why this design:
+#   - The app may be uninstalled. We never rely on the app to notify us
+#     about renewals. The backend checks Play directly.
+#   - subscription_expires_at is a local cache. We only hit the Play API
+#     when this date has actually passed — not on every request.
+#   - Full datetime precision (not just date) means QA can test expiry
+#     with the same calendar date but a different time.
+# ═══════════════════════════════════════════════════════════════════════════════
+@celery_app.task(name="celery_app.check_subscription_expiry", bind=True, max_retries=3)
+def check_subscription_expiry(self):
+    from sqlalchemy import select, update
+    from app.database import get_sync_db
+    from app.models import DeviceToken, User, UserStatus, UserTier
+    from app import notifications
+    from app.play import verify_subscription
+
+    now = datetime.now(timezone.utc)
+
+    try:
+        with get_sync_db() as db:
+
+            # Find paid users whose locally-cached expiry has passed.
+            # We only query users who:
+            #   - Are on a paid tier (not FREE)
+            #   - Have a purchase_token stored (meaning they went through
+            #     the Play verification flow)
+            #   - Have subscription_expires_at <= now (local cache expired)
+            expired_users = db.scalars(
+                select(User).where(
+                    User.tier      != UserTier.FREE,
+                    User.status    == UserStatus.ACTIVE,
+                    User.purchase_token.is_not(None),
+                    User.subscription_expires_at <= now,
+                )
+            ).all()
+
+            logger.info(
+                f"[sub_expiry] {len(expired_users)} paid users with "
+                f"locally-expired subscription to verify"
+            )
+
+            for user in expired_users:
+                try:
+                    # Call Google Play to get the real current state
+                    info = verify_subscription(user.purchase_token, user.play_product_id)
+
+                    if info.is_active:
+                        # Subscription auto-renewed — update the local cache
+                        # with the new expiry time from Play and move on.
+                        user.subscription_expires_at = info.expiry_time
+                        db.add(user)
+                        logger.info(
+                            f"[sub_expiry] Renewed: user={user.id} "
+                            f"new_expiry={info.expiry_time.isoformat()}"
+                        )
+
+                    else:
+                        # Subscription genuinely expired or was cancelled.
+                        # Downgrade to FREE.
+                        old_tier = user.tier.value
+                        user.tier                    = UserTier.FREE
+                        user.trial_expired           = True
+                        user.purchase_token          = None
+                        user.play_product_id         = None
+                        user.subscription_expires_at = None
+                        db.add(user)
+
+                        # Send push notification
+                        tokens = db.scalars(
+                            select(DeviceToken.token).where(DeviceToken.user_id == user.id)
+                        ).all()
+                        notifications.push_subscription_expired(list(tokens))
+
+                        logger.info(
+                            f"[sub_expiry] Downgraded: user={user.id} "
+                            f"was={old_tier} play_state={info.state}"
+                        )
+
+                except Exception as exc:
+                    # Never let one user's Play API failure block others.
+                    # Log and continue — the task will retry this user
+                    # on the next daily run.
+                    logger.error(
+                        f"[sub_expiry] Play API error for user={user.id}: {exc}"
+                    )
+                    continue
+
+    except Exception as exc:
+        logger.error(f"[sub_expiry] Task failed: {exc}")
+        raise self.retry(exc=exc, countdown=300)

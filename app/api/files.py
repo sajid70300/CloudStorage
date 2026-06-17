@@ -35,15 +35,33 @@ async def list_files(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Paginated list of active files for the authenticated user."""
+    """
+    Paginated list of active files for the authenticated user.
+    Each file includes a stream_url — a 15-min signed URL the Android app
+    can pass directly to Glide/Coil (images) or ExoPlayer (videos).
+    URL signing is pure local HMAC — no network call to B2.
+    If a URL expires (403), re-fetch this endpoint to get fresh URLs.
+    """
     query = select(File).where(File.owner_id == current_user.id, File.status == FileStatus.ACTIVE)
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
-    files = await db.scalars(
+    file_rows = list(await db.scalars(
         query.order_by(File.created_at.desc())
         .offset((page - 1) * page_size).limit(page_size)
-    )
+    ))
+
+    file_responses = []
+    for f in file_rows:
+        response = FileResponse.model_validate(f)
+        try:
+            response.stream_url = storage.signed_stream_url(f.b2_key)
+        except Exception:
+            # Never let a signing failure break the entire list.
+            # The client can call GET /files/{id}/stream individually as fallback.
+            response.stream_url = None
+        file_responses.append(response)
+
     return FileListResponse(
-        files=[FileResponse.model_validate(f) for f in files],
+        files=file_responses,
         total=total or 0, page=page, page_size=page_size,
     )
 
@@ -55,7 +73,10 @@ async def list_trash(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Trashed files (paid users only — free users get permanent delete)."""
+    """Trashed files (paid users only — free users get permanent delete).
+    stream_url is intentionally not generated here — trash files are not
+    displayed in the main app UI and do not need signed URLs.
+    """
     if current_user.tier == UserTier.FREE:
         return FileListResponse(files=[], total=0, page=page, page_size=page_size)
 

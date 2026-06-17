@@ -224,5 +224,7 @@ def _user_response(user: User) -> UserResponse:
         daily_upload_limit_bytes=settings.FREE_DAILY_UPLOAD_BYTES if user.tier == UserTier.FREE else None,
         trial_expires_at=user.trial_expires_at,
         trial_expired=user.trial_expired,
+        subscription_expires_at=user.subscription_expires_at,
+        play_product_id=user.play_product_id,
         created_at=user.created_at,
     )

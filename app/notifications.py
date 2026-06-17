@@ -98,3 +98,8 @@ def push_files_permanently_deleted(tokens: List[str]) -> None:
     send_push(tokens, "Files Permanently Deleted",
               "Your free trial data has been permanently deleted.",
               {"type": "files_deleted"})
+
+def push_subscription_expired(tokens: List[str]) -> None:
+    send_push(tokens, "Subscription Expired",
+              "Your paid plan has expired. Upgrade again to restore full access.",
+              {"type": "subscription_expired"})
