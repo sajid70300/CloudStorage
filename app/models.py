@@ -62,8 +62,8 @@ class User(Base):
 
     full_name: Mapped[str] = mapped_column(String(200), nullable=False)
 
-    tier:   Mapped[UserTier]   = mapped_column(Enum(UserTier,   name="user_tier"),   nullable=False, default=UserTier.FREE)
-    status: Mapped[UserStatus] = mapped_column(Enum(UserStatus, name="user_status"), nullable=False, default=UserStatus.ACTIVE)
+    tier:   Mapped[UserTier]   = mapped_column(Enum(UserTier,   name="user_tier",   values_callable=lambda x: [e.value for e in x]), nullable=False, default=UserTier.FREE)
+    status: Mapped[UserStatus] = mapped_column(Enum(UserStatus, name="user_status", values_callable=lambda x: [e.value for e in x]), nullable=False, default=UserStatus.ACTIVE)
 
     # Storage tracking
     storage_used_bytes:  Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
@@ -137,7 +137,7 @@ class File(Base):
     b2_file_id: Mapped[str | None] = mapped_column(String(256),  nullable=True)
 
     # Status & lifecycle
-    status:               Mapped[FileStatus]     = mapped_column(Enum(FileStatus, name="file_status"), nullable=False, default=FileStatus.PENDING, index=True)
+    status:               Mapped[FileStatus]     = mapped_column(Enum(FileStatus, name="file_status", values_callable=lambda x: [e.value for e in x]), nullable=False, default=FileStatus.PENDING, index=True)
     upload_confirmed:     Mapped[bool]            = mapped_column(Boolean,               nullable=False, default=False)
     presigned_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
