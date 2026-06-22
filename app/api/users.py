@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import get_current_user
 from app.config import settings
 from app.database import get_db
-from app.models import File, FileStatus, User, UserTier
+from app.models import Contact, File, FileStatus, User, UserTier
 from app.schemas import (
     DeleteAccountResponse, StorageCategoryBreakdown,
     StorageStatsResponse, UpgradeTierRequest, UserResponse,
@@ -40,46 +40,46 @@ async def storage_stats(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Returns overall storage usage plus a breakdown by file category.
+    Returns overall storage usage plus a breakdown by category.
 
-    Categories are determined from the mime_type stored on each file:
+    File categories are determined from the mime_type stored on each file:
       images    — mime_type starting with 'image/'
       videos    — mime_type starting with 'video/'
       audio     — mime_type starting with 'audio/'
-      documents — pdf, word, excel, powerpoint, text files
-      other     — everything else (zip, unknown, etc.)
+      documents — PDF, Word, Excel, PowerPoint, text files
+      apps      — ZIP, APK, RAR, TAR, GZip, and other archive/package formats
+      other     — anything not matching the above five categories
 
-    Only ACTIVE files are counted in the breakdown.
+    Contacts are counted separately (contacts_count) — they consume no storage
+    quota because they are plain database rows with no file on Backblaze B2.
+
+    Only ACTIVE files are counted in the file breakdown.
+    Two queries total: one for file byte sums, one for contact count.
     """
     quota     = settings.storage_quota_bytes(current_user.tier.value)
     used_pct  = round((current_user.storage_used_bytes / quota) * 100, 2) if quota else 0.0
     daily_lim = settings.FREE_DAILY_UPLOAD_BYTES if current_user.tier == UserTier.FREE else None
 
-    # Single query — all four category sums in one DB round-trip.
+    # ── Query 1: file category byte sums (single DB round-trip) ──────────────
     # mime_type is stored as lowercase (enforced by the upload validator).
     result = await db.execute(
         select(
+            # images
             func.coalesce(func.sum(
-                case(
-                    (File.mime_type.like("image/%"), File.size_bytes),
-                    else_=0,
-                )
+                case((File.mime_type.like("image/%"), File.size_bytes), else_=0)
             ), 0).label("images_bytes"),
 
+            # videos
             func.coalesce(func.sum(
-                case(
-                    (File.mime_type.like("video/%"), File.size_bytes),
-                    else_=0,
-                )
+                case((File.mime_type.like("video/%"), File.size_bytes), else_=0)
             ), 0).label("videos_bytes"),
 
+            # audio
             func.coalesce(func.sum(
-                case(
-                    (File.mime_type.like("audio/%"), File.size_bytes),
-                    else_=0,
-                )
+                case((File.mime_type.like("audio/%"), File.size_bytes), else_=0)
             ), 0).label("audio_bytes"),
 
+            # documents — PDF, Office formats, plain text
             func.coalesce(func.sum(
                 case(
                     (
@@ -93,18 +93,44 @@ async def storage_stats(
                     else_=0,
                 )
             ), 0).label("documents_bytes"),
+
+            # apps — archives and package formats
+            func.coalesce(func.sum(
+                case(
+                    (
+                        File.mime_type.like("application/zip")
+                        | File.mime_type.like("application/x-zip-compressed")
+                        | File.mime_type.like("application/vnd.android.package-archive")
+                        | File.mime_type.like("application/octet-stream")
+                        | File.mime_type.like("application/x-rar-compressed")
+                        | File.mime_type.like("application/x-tar")
+                        | File.mime_type.like("application/gzip"),
+                        File.size_bytes,
+                    ),
+                    else_=0,
+                )
+            ), 0).label("apps_bytes"),
         )
         .where(
             File.owner_id == current_user.id,
-            File.status == FileStatus.ACTIVE,
+            File.status   == FileStatus.ACTIVE,
         )
     )
 
     row = result.one()
 
-    # "other" is whatever is left after the four named categories.
-    named_total = row.images_bytes + row.videos_bytes + row.audio_bytes + row.documents_bytes
+    # "other" is whatever is left after all five named categories.
+    named_total = (
+        row.images_bytes + row.videos_bytes + row.audio_bytes
+        + row.documents_bytes + row.apps_bytes
+    )
     other_bytes = max(0, current_user.storage_used_bytes - named_total)
+
+    # ── Query 2: contact count ────────────────────────────────────────────────
+    # Contacts consume no storage quota — we return a count, not bytes.
+    contacts_count = await db.scalar(
+        select(func.count(Contact.id)).where(Contact.owner_id == current_user.id)
+    ) or 0
 
     return StorageStatsResponse(
         storage_used_bytes=current_user.storage_used_bytes,
@@ -117,7 +143,9 @@ async def storage_stats(
             videos_bytes=row.videos_bytes,
             audio_bytes=row.audio_bytes,
             documents_bytes=row.documents_bytes,
+            apps_bytes=row.apps_bytes,
             other_bytes=other_bytes,
+            contacts_count=contacts_count,
         ),
     )
 

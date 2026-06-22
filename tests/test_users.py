@@ -37,7 +37,7 @@ import pytest
 
 from conftest import (
     ONE_MB, ONE_GB,
-    _auth_headers, _create_file, _create_user,
+    _auth_headers, _create_contact, _create_file, _create_user,
     client, db_session,
 )
 from app.models import FileStatus, UserTier
@@ -115,7 +115,9 @@ async def test_storage_stats_breakdown_field_present(client, db_session):
     assert "videos_bytes"    in breakdown
     assert "audio_bytes"     in breakdown
     assert "documents_bytes" in breakdown
+    assert "apps_bytes"      in breakdown
     assert "other_bytes"     in breakdown
+    assert "contacts_count"  in breakdown
 
 
 @pytest.mark.asyncio
@@ -129,7 +131,9 @@ async def test_storage_stats_breakdown_all_zeros_when_no_files(client, db_sessio
     assert breakdown["videos_bytes"]    == 0
     assert breakdown["audio_bytes"]     == 0
     assert breakdown["documents_bytes"] == 0
+    assert breakdown["apps_bytes"]      == 0
     assert breakdown["other_bytes"]     == 0
+    assert breakdown["contacts_count"]  == 0
 
 
 @pytest.mark.asyncio
@@ -214,24 +218,41 @@ async def test_storage_stats_breakdown_documents_counted(client, db_session):
 
 
 @pytest.mark.asyncio
-async def test_storage_stats_breakdown_other_bytes_catches_uncategorised(client, db_session):
-    """Files with mime_type not matching any category go into other_bytes."""
+async def test_storage_stats_breakdown_apps_bytes_counted(client, db_session):
+    """application/zip files must appear in apps_bytes, not other_bytes."""
+    zip_size = 20 * ONE_MB
+    user = await _create_user(db_session, tier=UserTier.FREE, storage_used_bytes=zip_size)
+    await _create_file(db_session, owner=user,
+                       mime_type="application/zip", size_bytes=zip_size)
+
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    breakdown = resp.json()["breakdown"]
+    assert breakdown["apps_bytes"]      == zip_size
+    assert breakdown["other_bytes"]     == 0
+    assert breakdown["images_bytes"]    == 0
+    assert breakdown["videos_bytes"]    == 0
+    assert breakdown["audio_bytes"]     == 0
+    assert breakdown["documents_bytes"] == 0
+
+
+@pytest.mark.asyncio
+async def test_storage_stats_breakdown_other_bytes_catches_truly_uncategorised(client, db_session):
+    """Files with mime_type not matching ANY category go into other_bytes."""
     from app.models import File
     import uuid
 
-    zip_size = 20 * ONE_MB
-    # storage_used_bytes must match so other_bytes calculation is correct
-    user = await _create_user(db_session, tier=UserTier.FREE, storage_used_bytes=zip_size)
+    custom_size = 15 * ONE_MB
+    user = await _create_user(db_session, tier=UserTier.FREE, storage_used_bytes=custom_size)
 
-    stored = f"{uuid.uuid4()}.zip"
+    stored = f"{uuid.uuid4()}.bin"
     b2_key = f"originals/{user.id}/{stored}"
     f = File(
         owner_id=user.id,
-        original_filename="archive.zip",
+        original_filename="mystery.bin",
         stored_filename=stored,
-        file_extension=".zip",
-        mime_type="application/zip",
-        size_bytes=zip_size,
+        file_extension=".bin",
+        mime_type="application/x-custom-unknown",
+        size_bytes=custom_size,
         b2_key=b2_key,
         status=FileStatus.ACTIVE,
         upload_confirmed=True,
@@ -241,7 +262,8 @@ async def test_storage_stats_breakdown_other_bytes_catches_uncategorised(client,
 
     resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
     breakdown = resp.json()["breakdown"]
-    assert breakdown["other_bytes"]     == zip_size
+    assert breakdown["other_bytes"]     == custom_size
+    assert breakdown["apps_bytes"]      == 0
     assert breakdown["images_bytes"]    == 0
     assert breakdown["videos_bytes"]    == 0
     assert breakdown["audio_bytes"]     == 0
@@ -507,3 +529,52 @@ async def test_delete_account_skips_pending_and_deleted_files(client, db_session
 async def test_delete_account_requires_auth(client):
     resp = await client.delete("/api/v1/users/me")
     assert resp.status_code == 401
+
+@pytest.mark.asyncio
+async def test_storage_stats_contacts_count_zero_when_no_contacts(client, db_session):
+    """contacts_count must be 0 when user has saved no contacts."""
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    assert resp.json()["breakdown"]["contacts_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_storage_stats_contacts_count_reflects_saved_contacts(client, db_session):
+    """contacts_count must equal the number of contacts the user has saved."""
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    await _create_contact(db_session, owner=user, name="Ali",  phone_number="+923001111111")
+    await _create_contact(db_session, owner=user, name="Sara", phone_number="+923002222222")
+    await _create_contact(db_session, owner=user, name="Umar", phone_number="+923003333333")
+
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    assert resp.json()["breakdown"]["contacts_count"] == 3
+
+
+@pytest.mark.asyncio
+async def test_storage_stats_contacts_count_isolated_per_user(client, db_session):
+    """contacts_count must only count the current user's contacts, not others'."""
+    user_a = await _create_user(db_session)
+    user_b = await _create_user(db_session)
+
+    for i in range(5):
+        await _create_contact(db_session, owner=user_b,
+                               name=f"Contact {i}", phone_number=f"+9230000{i:04d}")
+
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user_a))
+    assert resp.status_code == 200
+    assert resp.json()["breakdown"]["contacts_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_storage_stats_contacts_do_not_affect_storage_bytes(client, db_session):
+    """Contacts must not contribute to storage_used_bytes — they are free."""
+    user = await _create_user(db_session, tier=UserTier.FREE, storage_used_bytes=0)
+    await _create_contact(db_session, owner=user)
+    await _create_contact(db_session, owner=user)
+
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    body = resp.json()
+    assert body["storage_used_bytes"]   == 0
+    assert body["storage_used_percent"] == 0.0

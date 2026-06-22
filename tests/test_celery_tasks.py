@@ -60,7 +60,7 @@ def _get_test_sync_db():
 async def _seed_sync_tables():
     """Ensure SQLite sync DB has the same tables as the async one."""
     from app.models import Base
-    Base.metadata.create_all(_sync_engine)
+    Base.metadata.create_all(_sync_engine, checkfirst=True)
 
 
 # ── User factory (sync version for seeding sync DB) ──────────────────────────
@@ -135,7 +135,7 @@ class TestCheckTrialExpiry:
     @pytest.fixture(autouse=True)
     def setup(self):
         from app.models import Base
-        Base.metadata.create_all(_sync_engine)
+        Base.metadata.create_all(_sync_engine, checkfirst=True)
         yield
         Base.metadata.drop_all(_sync_engine)
 
@@ -295,7 +295,7 @@ class TestCleanupPaidTrash:
     @pytest.fixture(autouse=True)
     def setup(self):
         from app.models import Base
-        Base.metadata.create_all(_sync_engine)
+        Base.metadata.create_all(_sync_engine, checkfirst=True)
         yield
         Base.metadata.drop_all(_sync_engine)
 
@@ -362,7 +362,7 @@ class TestCleanupFreeUserTrash:
     @pytest.fixture(autouse=True)
     def setup(self):
         from app.models import Base
-        Base.metadata.create_all(_sync_engine)
+        Base.metadata.create_all(_sync_engine, checkfirst=True)
         yield
         Base.metadata.drop_all(_sync_engine)
 
@@ -434,7 +434,7 @@ class TestResetDailyUploadCounters:
     @pytest.fixture(autouse=True)
     def setup(self):
         from app.models import Base
-        Base.metadata.create_all(_sync_engine)
+        Base.metadata.create_all(_sync_engine, checkfirst=True)
         yield
         Base.metadata.drop_all(_sync_engine)
 
@@ -478,7 +478,7 @@ class TestCleanupStalePendingUploads:
     @pytest.fixture(autouse=True)
     def setup(self):
         from app.models import Base
-        Base.metadata.create_all(_sync_engine)
+        Base.metadata.create_all(_sync_engine, checkfirst=True)
         yield
         Base.metadata.drop_all(_sync_engine)
 

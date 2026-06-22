@@ -699,7 +699,7 @@ class TestCheckSubscriptionExpiry:
     def setup(self):
         """Fresh SQLite tables before every test, dropped after."""
         from app.models import Base
-        Base.metadata.create_all(_sync_engine)
+        Base.metadata.create_all(_sync_engine, checkfirst=True)
         yield
         Base.metadata.drop_all(_sync_engine)
 

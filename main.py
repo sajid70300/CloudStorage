@@ -126,7 +126,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 
 # ── API Routes ────────────────────────────────────────────────────────────────
-from app.api import auth, upload, files, users, admin, payments
+from app.api import auth, upload, files, users, admin, payments, contacts
 
 app.include_router(auth.router,     prefix="/api/v1")
 app.include_router(upload.router,   prefix="/api/v1")
@@ -134,6 +134,7 @@ app.include_router(files.router,    prefix="/api/v1")
 app.include_router(users.router,    prefix="/api/v1")
 app.include_router(admin.router,    prefix="/api/v1")
 app.include_router(payments.router, prefix="/api/v1")
+app.include_router(contacts.router, prefix="/api/v1")
 
 
 # ── Static files (admin dashboard assets) ────────────────────────────────────

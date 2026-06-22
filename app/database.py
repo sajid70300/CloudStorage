@@ -31,12 +31,21 @@ _is_sqlite = settings.DATABASE_URL.startswith("sqlite")
 
 # ── Async engine (used by FastAPI endpoints) ──────────────────────────────────
 if _is_sqlite:
-    # SQLite — minimal config for in-memory test database
+    # SQLite — minimal config for in-memory test database.
+    # foreign_keys=ON is required so ON DELETE CASCADE works in tests.
+    from sqlalchemy import event
+
     async_engine = create_async_engine(
         settings.DATABASE_URL,
         echo=settings.DEBUG,
         connect_args={"check_same_thread": False},
     )
+
+    @event.listens_for(async_engine.sync_engine, "connect")
+    def _set_sqlite_pragma(dbapi_conn, connection_record):
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
 else:
     # PostgreSQL — full production config
     async_engine = create_async_engine(
@@ -127,7 +136,7 @@ async def create_all_tables() -> None:
         return
 
     async with async_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(lambda conn: Base.metadata.create_all(conn, checkfirst=True))
 
     # Seed PlatformStats row for tests
     from app.models import PlatformStats

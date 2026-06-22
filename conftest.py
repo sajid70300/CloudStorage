@@ -51,8 +51,9 @@ os.environ.setdefault("B2_ENDPOINT_URL",       "https://s3.us-west-004.backblaze
 # ── 3. App imports (after env vars) ──────────────────────────────────────────
 from main import app
 from app.auth import hash_password, create_access_token
+from app.config import settings
 from app.database import AsyncSessionLocal, create_all_tables
-from app.models import Admin, DeviceToken, File, FileStatus, User, UserStatus, UserTier
+from app.models import Admin, Contact, DeviceToken, File, FileStatus, User, UserStatus, UserTier
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -128,7 +129,7 @@ async def _create_user(
         status=status,
         trial_expired=trial_expired,
         trial_started_at=now - timedelta(days=trial_started_days_ago),
-        trial_expires_at=now - timedelta(days=trial_started_days_ago) + timedelta(days=30),
+        trial_expires_at=now - timedelta(days=trial_started_days_ago) + timedelta(days=settings.FREE_TRIAL_DAYS),
         storage_used_bytes=storage_used_bytes,
         daily_upload_bytes=daily_upload_bytes,
         notified_day25=notified_day25,
@@ -149,10 +150,21 @@ async def _create_file(
     status: FileStatus = FileStatus.ACTIVE,
     size_bytes: int = ONE_MB,
     original_filename: str = "photo.jpg",
+    mime_type: str = "image/jpeg",
     trashed_at: datetime | None = None,
     trash_delete_at: datetime | None = None,
 ) -> File:
-    stored  = f"{uuid.uuid4()}.jpg"
+    # Derive extension from mime_type for stored filename
+    _ext_map = {
+        "image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif",
+        "video/mp4": ".mp4", "video/avi": ".avi",
+        "audio/mpeg": ".mp3", "audio/wav": ".wav",
+        "application/pdf": ".pdf",
+        "application/zip": ".zip",
+        "application/vnd.android.package-archive": ".apk",
+    }
+    ext    = _ext_map.get(mime_type, ".bin")
+    stored = f"{uuid.uuid4()}{ext}"
     b2_key  = f"originals/{owner.id}/{stored}"
     if status == FileStatus.TRASH:
         b2_key = f"trash/{owner.id}/{stored}"
@@ -161,8 +173,8 @@ async def _create_file(
         owner_id=owner.id,
         original_filename=original_filename,
         stored_filename=stored,
-        file_extension=".jpg",
-        mime_type="image/jpeg",
+        file_extension=ext,
+        mime_type=mime_type,
         size_bytes=size_bytes,
         b2_key=b2_key,
         status=status,
@@ -174,6 +186,25 @@ async def _create_file(
     await db.commit()
     await db.refresh(f)
     return f
+
+
+async def _create_contact(
+    db,
+    *,
+    owner: User,
+    name: str = "Ali Khan",
+    phone_number: str = "+923001234567",
+) -> Contact:
+    """Create a Contact row directly in the DB — for tests only."""
+    contact = Contact(
+        owner_id=owner.id,
+        name=name,
+        phone_number=phone_number,
+    )
+    db.add(contact)
+    await db.commit()
+    await db.refresh(contact)
+    return contact
 
 
 async def _create_admin(db, *, username: str = "admin", password: str = "AdminPass123!") -> Admin:
@@ -200,6 +231,6 @@ __all__ = [
     "FAKE_FIREBASE_TOKEN", "ONE_MB", "ONE_GB", "FIVE_GB",
     "firebase_payload",
     "client", "db_session",
-    "_create_user", "_create_file", "_create_admin",
+    "_create_user", "_create_file", "_create_contact", "_create_admin",
     "_auth_headers", "_admin_auth_headers",
 ]

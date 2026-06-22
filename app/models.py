@@ -2,7 +2,7 @@
 app/models.py
 ──────────────
 All database models in one file.
-Tables: users, files, admins, device_tokens
+Tables: users, files, admins, device_tokens, contacts
 """
 from __future__ import annotations
 
@@ -105,6 +105,7 @@ class User(Base):
 
     files:         Mapped[list["File"]]        = relationship("File",        back_populates="owner",  lazy="select")
     device_tokens: Mapped[list["DeviceToken"]] = relationship("DeviceToken", back_populates="user",   lazy="select")
+    contacts:      Mapped[list["Contact"]]     = relationship("Contact",     back_populates="owner",  lazy="select")
 
     __table_args__ = (
         Index("ix_users_tier_status",        "tier", "status"),
@@ -188,7 +189,33 @@ class DeviceToken(Base):
 
 
 # ═══════════════════════════════════════════════════════
-# Platform Stats (single-row global counters)
+# Contact
+# ═══════════════════════════════════════════════════════
+class Contact(Base):
+    """
+    A contact saved by a user — name + phone number only.
+    Stored in PostgreSQL (not B2) because contacts are structured
+    relational data, not binary files.
+    Cascade delete: when a user account is deleted, all their contacts
+    are automatically removed by the database (ON DELETE CASCADE).
+    """
+    __tablename__ = "contacts"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+
+    name:         Mapped[str]           = mapped_column(String(200),  nullable=False)
+    phone_number: Mapped[str]           = mapped_column(String(32),   nullable=False)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+    owner: Mapped["User"] = relationship("User", back_populates="contacts")
+    # index=True on owner_id column above auto-creates ix_contacts_owner_id
+
+
 # ═══════════════════════════════════════════════════════
 class PlatformStats(Base):
     """

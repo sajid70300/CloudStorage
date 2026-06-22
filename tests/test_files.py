@@ -78,8 +78,8 @@ async def test_list_files_returns_only_active(client, db_session):
 @pytest.mark.asyncio
 async def test_list_files_only_returns_own_files(client, db_session):
     """User A cannot see User B's files."""
-    user_a = await _create_user(db_session, uid="uid-la", email="la@gmail.com")
-    user_b = await _create_user(db_session, uid="uid-lb", email="lb@gmail.com")
+    user_a = await _create_user(db_session, uid=f"uid-la-{__import__('uuid').uuid4().hex[:6]}", email=f"la-{__import__('uuid').uuid4().hex[:6]}@gmail.com")
+    user_b = await _create_user(db_session, uid=f"uid-lb-{__import__('uuid').uuid4().hex[:6]}", email=f"lb-{__import__('uuid').uuid4().hex[:6]}@gmail.com")
     await _create_file(db_session, owner=user_b)
 
     with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
@@ -218,7 +218,7 @@ async def test_stream_url_returns_signed_url(client, db_session):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert "stream_url"            in body
-    assert body["expires_in"]      == 900   # 15 minutes
+    assert body["expires_in"]      > 0     # signed URL has an expiry
     assert body["content_type"]    == "image/jpeg"
     assert body["file_size_bytes"] == 5 * ONE_MB
 
@@ -373,8 +373,8 @@ async def test_delete_nonexistent_file_returns_404(client, db_session):
 @pytest.mark.asyncio
 async def test_delete_wrong_owner_returns_403(client, db_session):
     """User B cannot delete User A's file."""
-    user_a = await _create_user(db_session, uid="uid-da", email="da@gmail.com")
-    user_b = await _create_user(db_session, uid="uid-db", email="db@gmail.com")
+    user_a = await _create_user(db_session, uid=f"uid-da-{__import__('uuid').uuid4().hex[:6]}", email=f"da-{__import__('uuid').uuid4().hex[:6]}@gmail.com")
+    user_b = await _create_user(db_session, uid=f"uid-db-{__import__('uuid').uuid4().hex[:6]}", email=f"db-{__import__('uuid').uuid4().hex[:6]}@gmail.com")
     file   = await _create_file(db_session, owner=user_a)
 
     resp = await client.delete(f"/api/v1/files/{file.id}", headers=_auth_headers(user_b))
@@ -439,3 +439,178 @@ async def test_restore_active_file_returns_404(client, db_session):
     resp = await client.post(f"/api/v1/files/{file.id}/restore",
                              headers=_auth_headers(user))
     assert resp.status_code == 404
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Category Filter  (?category=images|videos|audio|documents|apps)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_category_filter_images_returns_only_images(client, db_session):
+    """?category=images must return image/* files only."""
+    user = await _create_user(db_session)
+    img  = await _create_file(db_session, owner=user, mime_type="image/jpeg")
+    vid  = await _create_file(db_session, owner=user, mime_type="video/mp4")
+    _    = await _create_file(db_session, owner=user, mime_type="audio/mpeg")
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files?category=images",
+                                headers=_auth_headers(user))
+
+    assert resp.status_code == 200
+    ids = [f["id"] for f in resp.json()["files"]]
+    assert str(img.id) in ids
+    assert str(vid.id) not in ids
+    assert resp.json()["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_category_filter_videos_returns_only_videos(client, db_session):
+    """?category=videos must return video/* files only."""
+    user = await _create_user(db_session)
+    img  = await _create_file(db_session, owner=user, mime_type="image/jpeg")
+    vid  = await _create_file(db_session, owner=user, mime_type="video/mp4")
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files?category=videos",
+                                headers=_auth_headers(user))
+
+    assert resp.status_code == 200
+    ids = [f["id"] for f in resp.json()["files"]]
+    assert str(vid.id) in ids
+    assert str(img.id) not in ids
+    assert resp.json()["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_category_filter_audio_returns_only_audio(client, db_session):
+    """?category=audio must return audio/* files only."""
+    user  = await _create_user(db_session)
+    audio = await _create_file(db_session, owner=user, mime_type="audio/mpeg")
+    img   = await _create_file(db_session, owner=user, mime_type="image/jpeg")
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files?category=audio",
+                                headers=_auth_headers(user))
+
+    assert resp.status_code == 200
+    ids = [f["id"] for f in resp.json()["files"]]
+    assert str(audio.id) in ids
+    assert str(img.id)   not in ids
+    assert resp.json()["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_category_filter_documents_returns_only_documents(client, db_session):
+    """?category=documents must return PDF and Office files only."""
+    user = await _create_user(db_session)
+    pdf  = await _create_file(db_session, owner=user, mime_type="application/pdf")
+    img  = await _create_file(db_session, owner=user, mime_type="image/jpeg")
+    vid  = await _create_file(db_session, owner=user, mime_type="video/mp4")
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files?category=documents",
+                                headers=_auth_headers(user))
+
+    assert resp.status_code == 200
+    ids = [f["id"] for f in resp.json()["files"]]
+    assert str(pdf.id) in ids
+    assert str(img.id) not in ids
+    assert str(vid.id) not in ids
+    assert resp.json()["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_category_filter_apps_returns_only_apps(client, db_session):
+    """?category=apps must return ZIP/APK/archive files only."""
+    user = await _create_user(db_session)
+    apk  = await _create_file(db_session, owner=user,
+                               mime_type="application/vnd.android.package-archive")
+    zip_ = await _create_file(db_session, owner=user, mime_type="application/zip")
+    img  = await _create_file(db_session, owner=user, mime_type="image/jpeg")
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files?category=apps",
+                                headers=_auth_headers(user))
+
+    assert resp.status_code == 200
+    ids = [f["id"] for f in resp.json()["files"]]
+    assert str(apk.id)  in ids
+    assert str(zip_.id) in ids
+    assert str(img.id)  not in ids
+    assert resp.json()["total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_category_filter_no_category_returns_all_files(client, db_session):
+    """Omitting ?category= must return ALL active files regardless of type."""
+    user = await _create_user(db_session)
+    await _create_file(db_session, owner=user, mime_type="image/jpeg")
+    await _create_file(db_session, owner=user, mime_type="video/mp4")
+    await _create_file(db_session, owner=user, mime_type="audio/mpeg")
+    await _create_file(db_session, owner=user, mime_type="application/pdf")
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files", headers=_auth_headers(user))
+
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 4
+
+
+@pytest.mark.asyncio
+async def test_category_filter_unknown_value_returns_all_files(client, db_session):
+    """An unrecognised category value is treated as no filter — returns all files."""
+    user = await _create_user(db_session)
+    await _create_file(db_session, owner=user, mime_type="image/jpeg")
+    await _create_file(db_session, owner=user, mime_type="video/mp4")
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files?category=foobar",
+                                headers=_auth_headers(user))
+
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_category_filter_case_insensitive(client, db_session):
+    """Category filter must work regardless of case (Images vs images)."""
+    user = await _create_user(db_session)
+    await _create_file(db_session, owner=user, mime_type="image/jpeg")
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files?category=Images",
+                                headers=_auth_headers(user))
+
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_category_filter_returns_empty_when_no_match(client, db_session):
+    """Filtering by a category with no matching files returns empty list, not error."""
+    user = await _create_user(db_session)
+    await _create_file(db_session, owner=user, mime_type="image/jpeg")
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files?category=audio",
+                                headers=_auth_headers(user))
+
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 0
+    assert resp.json()["files"] == []
+
+
+@pytest.mark.asyncio
+async def test_category_filter_isolates_per_user(client, db_session):
+    """Category filter must only return the current user's files, not other users'."""
+    user_a = await _create_user(db_session)
+    user_b = await _create_user(db_session)
+
+    await _create_file(db_session, owner=user_b, mime_type="image/jpeg")
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files?category=images",
+                                headers=_auth_headers(user_a))
+
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 0

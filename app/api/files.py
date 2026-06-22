@@ -6,6 +6,7 @@ File management: list, stream, delete, restore, trash.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
@@ -27,25 +28,91 @@ from app import storage
 
 router = APIRouter(prefix="/files", tags=["Files"])
 
+# ── Category → mime_type filter mapping ───────────────────────────────────────
+# These map the Android UI category names to SQL LIKE patterns on mime_type.
+# "apps" covers APKs and common archive/package formats.
+# None means no mime_type filter — return all file types.
+_CATEGORY_FILTERS: dict[str, list[str]] = {
+    "images":    ["image/%"],
+    "videos":    ["video/%"],
+    "audio":     ["audio/%"],
+    "documents": [
+        "application/pdf",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument%",
+        "application/vnd.ms-%",
+        "text/%",
+    ],
+    "apps": [
+        "application/zip",
+        "application/x-zip-compressed",
+        "application/vnd.android.package-archive",
+        "application/octet-stream",
+        "application/x-rar-compressed",
+        "application/x-tar",
+        "application/gzip",
+    ],
+}
+
+
+def _apply_category_filter(query, category: Optional[str]):
+    """
+    Apply a mime_type WHERE clause to the query based on the category string.
+    Returns the query unchanged if category is None or unrecognised.
+    """
+    if not category:
+        return query
+
+    key = category.lower()
+    patterns = _CATEGORY_FILTERS.get(key)
+    if not patterns:
+        return query  # unknown category → return all (safe fallback)
+
+    # Build OR conditions: mime_type LIKE 'image/%' OR mime_type LIKE 'video/%' ...
+    from sqlalchemy import or_
+    conditions = [File.mime_type.like(p) for p in patterns]
+    return query.where(or_(*conditions))
+
 
 @router.get("", response_model=FileListResponse)
 async def list_files(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    category: Optional[str] = Query(
+        default=None,
+        description=(
+            "Filter by file category. "
+            "Accepted values: images, videos, audio, documents, apps. "
+            "Omit to return all files."
+        ),
+    ),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Paginated list of active files for the authenticated user.
+
+    Optional ?category= filter narrows results to a specific type:
+      - images    → image/* mime types
+      - videos    → video/* mime types
+      - audio     → audio/* mime types
+      - documents → PDF, Word, Excel, PowerPoint, text files
+      - apps      → ZIP, APK, RAR, TAR, and other archive/package formats
+
     Each file includes a stream_url — a 15-min signed URL the Android app
     can pass directly to Glide/Coil (images) or ExoPlayer (videos).
     URL signing is pure local HMAC — no network call to B2.
     If a URL expires (403), re-fetch this endpoint to get fresh URLs.
     """
-    query = select(File).where(File.owner_id == current_user.id, File.status == FileStatus.ACTIVE)
-    total = await db.scalar(select(func.count()).select_from(query.subquery()))
+    base_query = select(File).where(
+        File.owner_id == current_user.id,
+        File.status   == FileStatus.ACTIVE,
+    )
+    base_query = _apply_category_filter(base_query, category)
+
+    total     = await db.scalar(select(func.count()).select_from(base_query.subquery()))
     file_rows = list(await db.scalars(
-        query.order_by(File.created_at.desc())
+        base_query.order_by(File.created_at.desc())
         .offset((page - 1) * page_size).limit(page_size)
     ))
 

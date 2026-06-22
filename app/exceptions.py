@@ -88,6 +88,12 @@ class StorageServiceError(AppException):
     def __init__(self, detail: str = "Storage service error. Please try again."): super().__init__(detail, status.HTTP_502_BAD_GATEWAY)
 
 
+# ── Contacts ──────────────────────────────────────────────────────────────────
+class ContactNotFoundError(AppException):
+    error_code = "CONTACT_NOT_FOUND"
+    def __init__(self): super().__init__("Contact not found.", status.HTTP_404_NOT_FOUND)
+
+
 # ── Payments ──────────────────────────────────────────────────────────────────
 class InvalidPurchaseTokenError(AppException):
     error_code = "INVALID_PURCHASE_TOKEN"

@@ -69,11 +69,13 @@ class UserResponse(BaseModel):
 
 
 class StorageCategoryBreakdown(BaseModel):
-    images_bytes: int
-    videos_bytes: int
-    audio_bytes: int
+    images_bytes:    int
+    videos_bytes:    int
+    audio_bytes:     int
     documents_bytes: int
-    other_bytes: int
+    apps_bytes:      int   # ZIP, APK, RAR, TAR, and other archive/package formats
+    other_bytes:     int   # anything not matching the above categories
+    contacts_count:  int   # contacts have no file size — count is shown instead
 
 
 class StorageStatsResponse(BaseModel):
@@ -174,6 +176,77 @@ class RestoreFileResponse(BaseModel):
 
 class DeleteAccountResponse(BaseModel):
     message: str
+
+
+# ── Contacts ──────────────────────────────────────────────────────────────────
+class ContactCreateRequest(BaseModel):
+    """Create a new contact. name and phone_number are both required."""
+    name:         str = Field(..., min_length=1, max_length=200)
+    phone_number: str = Field(..., min_length=3, max_length=32)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Name must not be blank.")
+        return v
+
+    @field_validator("phone_number")
+    @classmethod
+    def validate_phone(cls, v: str) -> str:
+        import re
+        v = v.strip()
+        if not re.match(r"^\+?[\d\s\-().]{3,32}$", v):
+            raise ValueError("Invalid phone number format.")
+        return v
+
+
+class ContactUpdateRequest(BaseModel):
+    """Both fields are optional — send only what you want to change."""
+    name:         Optional[str] = Field(None, min_length=1, max_length=200)
+    phone_number: Optional[str] = Field(None, min_length=3, max_length=32)
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, v: str | None) -> str | None:
+        if v is not None:
+            v = v.strip()
+            if not v:
+                raise ValueError("Name must not be blank.")
+        return v
+
+    @field_validator("phone_number")
+    @classmethod
+    def validate_phone(cls, v: str | None) -> str | None:
+        if v is not None:
+            import re
+            v = v.strip()
+            if not re.match(r"^\+?[\d\s\-().]{3,32}$", v):
+                raise ValueError("Invalid phone number format.")
+        return v
+
+
+class ContactResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id:           UUID
+    name:         str
+    phone_number: str
+    created_at:   datetime
+    updated_at:   datetime
+
+
+class ContactListResponse(BaseModel):
+    contacts:  List[ContactResponse]
+    total:     int
+    page:      int
+    page_size: int
+
+
+class DeleteContactResponse(BaseModel):
+    contact_id: UUID
+    message:    str
 
 
 # ── Payments ──────────────────────────────────────────────────────────────────
