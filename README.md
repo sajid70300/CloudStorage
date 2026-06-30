@@ -24,22 +24,37 @@ A backend API for a cloud file storage platform — users can upload, manage, an
 ```
 ├── app/
 │   ├── api/
-│   │   ├── auth.py        # Auth routes
-│   │   ├── users.py       # Profile & storage stats
+│   │   ├── auth.py        # Auth routes (Google Sign-In, JWT refresh, device token)
+│   │   ├── users.py       # Profile, storage stats breakdown, profile picture & account deletion
 │   │   ├── upload.py      # Presigned upload & confirm
-│   │   ├── files.py       # List, trash, restore, delete
+│   │   ├── files.py       # List & trash (both with ?category= filter), restore, delete
+│   │   ├── contacts.py    # Contacts CRUD (create, list, get, update, delete)
+│   │   ├── payments.py    # Google Play subscription verification
 │   │   └── admin.py       # Admin dashboard routes
-│   ├── models.py          # DB models (User, File, Admin, DeviceToken)
+│   ├── models.py          # DB models (User, File, Admin, DeviceToken, Contact)
 │   ├── schemas.py         # Pydantic schemas
-│   ├── config.py          # Settings from .env
+│   ├── config.py          # Settings from .env (incl. FREE_TRIAL_DAYS)
 │   ├── database.py        # Async & sync DB engines
 │   ├── storage.py         # Backblaze B2 operations
 │   ├── auth.py            # JWT & Google auth logic
 │   ├── notifications.py   # Firebase FCM helpers
-│   └── exceptions.py      # Custom exceptions
-├── alembic/               # DB migrations
+│   └── exceptions.py      # Custom exceptions (incl. ContactNotFoundError)
+├── alembic/
+│   ├── 0001_initial.py
+│   ├── 0002_add_subscription_fields.py
+│   ├── 0003_add_contacts_table.py
+│   └── 0004_add_profile_picture.py   # NEW — profile_picture_key column on users
 ├── static/admin.html      # Admin dashboard UI
-├── tests/                 # pytest test suite
+├── tests/
+│   ├── conftest.py        # Fixtures: _create_user, _create_file, _create_contact
+│   ├── test_auth.py
+│   ├── test_users.py      # Includes storage breakdown (apps_bytes, contacts_count)
+│   ├── test_upload.py
+│   ├── test_files.py      # Includes ?category= filter tests
+│   ├── test_contacts.py   # NEW — full CRUD test suite for contacts
+│   ├── test_payments.py
+│   ├── test_celery_tasks.py
+│   └── test_admin.py
 ├── celery_app.py          # 5 scheduled background tasks
 ├── main.py                # App entry point
 └── docker-compose.yml
@@ -51,7 +66,7 @@ A backend API for a cloud file storage platform — users can upload, manage, an
 
 | Tier | Details |
 |---|---|
-| `free` | 30-day trial · daily upload limit · files trashed Day 30, deleted Day 38 |
+| `free` | Trial period (default 30 days, configurable via `FREE_TRIAL_DAYS` in `.env`) · daily upload limit · files trashed at expiry, deleted 8 days later |
 | `classic` | Paid · increased storage quota |
 | `essential` | Paid · mid-tier quota |
 | `premium` | Paid · highest quota |
@@ -65,6 +80,35 @@ Files are **never proxied through the server**:
 1. Client requests a **presigned PUT URL** → server creates a `PENDING` file record
 2. Client uploads **directly to Backblaze B2**
 3. Client calls `/upload/confirm` → server verifies in B2, marks file `ACTIVE`
+
+---
+
+## File Categories
+
+`GET /api/v1/files` accepts an optional `?category=` query parameter:
+
+| Value | Matches |
+|---|---|
+| `images` | `image/*` mime types |
+| `videos` | `video/*` mime types |
+| `audio` | `audio/*` mime types |
+| `documents` | PDF, Word, Excel, PowerPoint, plain text |
+| `apps` | ZIP, APK, RAR, TAR, GZip, and other archives |
+| *(omitted)* | All files |
+
+**Contacts** are served separately via `/api/v1/contacts` — they are stored in PostgreSQL, not Backblaze B2, and do not consume storage quota. Phone numbers may be as short as 1 character (e.g. short/speed-dial codes), up to 32 characters.
+
+---
+
+## Profile Picture
+
+Same direct-to-B2 pattern as regular file uploads — the image is never proxied through the server:
+
+1. `POST /api/v1/users/me/profile-picture/upload-url` → validates type (JPEG/PNG/WEBP) and size (≤ 5 MB), returns a presigned PUT URL and a `b2_key` under `avatars/<user_id>/`
+2. Client uploads directly to Backblaze B2
+3. `POST /api/v1/users/me/profile-picture/confirm` → server verifies the object on B2, sets it as the active picture, and deletes the previous one (if any) so old avatars don't pile up
+
+`GET /api/v1/users/me/profile-picture` returns a freshly signed URL (or `null`). `DELETE /api/v1/users/me/profile-picture` removes it. `profile_picture_url` is also included automatically in `GET /api/v1/users/me`. Profile pictures do not count against storage quota, and are cleaned up from B2 automatically on account deletion.
 
 ---
 
@@ -140,6 +184,7 @@ B2_APPLICATION_KEY=...
 B2_BUCKET_NAME=...
 B2_ENDPOINT_URL=...
 CDN_BASE_URL=...
+FREE_TRIAL_DAYS=30     # Set to 1 during testing, 30 for production
 ```
 
 See `.env.example` for the full list.
