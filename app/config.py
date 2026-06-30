@@ -114,6 +114,13 @@ class Settings(BaseSettings):
     # ── B2 path prefixes ─────────────────────────────────────────
     B2_ORIGINALS_PREFIX: str = "originals"
     B2_TRASH_PREFIX: str     = "trash"
+    B2_AVATARS_PREFIX: str   = "avatars"
+
+    # ── Profile picture ──────────────────────────────────────────
+    PROFILE_PICTURE_MAX_BYTES: int = 5 * 1024 * 1024   # 5 MB
+    PROFILE_PICTURE_ALLOWED_MIME_TYPES: List[str] = [
+        "image/jpeg", "image/png", "image/webp",
+    ]
 
     @field_validator("APP_ENV")
     @classmethod

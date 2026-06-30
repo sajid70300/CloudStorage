@@ -62,6 +62,13 @@ class User(Base):
 
     full_name: Mapped[str] = mapped_column(String(200), nullable=False)
 
+    # B2 object key for the user's profile picture (e.g. "avatars/<user_id>/<uuid>.jpg").
+    # NULL when no profile picture has been set. We store the key, not a URL,
+    # so signed URLs can be regenerated on demand (same approach as File.b2_key) —
+    # this keeps it safe even if CDN_BASE_URL or the bucket changes later.
+    # Profile pictures do NOT count against storage_used_bytes / quota.
+    profile_picture_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+
     tier:   Mapped[UserTier]   = mapped_column(Enum(UserTier,   name="user_tier",   values_callable=lambda x: [e.value for e in x]), nullable=False, default=UserTier.FREE)
     status: Mapped[UserStatus] = mapped_column(Enum(UserStatus, name="user_status", values_callable=lambda x: [e.value for e in x]), nullable=False, default=UserStatus.ACTIVE)
 

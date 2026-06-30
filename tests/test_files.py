@@ -198,6 +198,97 @@ async def test_trash_list_always_empty_for_free_user(client, db_session):
     assert resp.json()["total"] == 0
 
 
+@pytest.mark.asyncio
+async def test_trash_list_category_filter_images_returns_only_images(client, db_session):
+    """?category= must work on the trash list the same way it works on the
+    active files list — narrowing results to one mime category."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    img  = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="image/jpeg",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+    vid  = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="video/mp4",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/files/trash?category=images", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    body = resp.json()
+    ids  = [f["id"] for f in body["files"]]
+    assert str(img.id) in ids
+    assert str(vid.id) not in ids
+    assert body["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_trash_list_category_filter_apps_returns_only_apps(client, db_session):
+    """?category=apps on trash must match archive/package mime types only."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    zip_f = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="application/zip",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+    doc_f = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="application/pdf",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/files/trash?category=apps", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    body = resp.json()
+    ids  = [f["id"] for f in body["files"]]
+    assert str(zip_f.id) in ids
+    assert str(doc_f.id) not in ids
+    assert body["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_trash_list_no_category_returns_all_trashed_files(client, db_session):
+    """Omitting ?category= on trash must return every trashed file, as before."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    img  = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="image/jpeg",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+    vid  = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="video/mp4",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/files/trash", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    body = resp.json()
+    ids  = [f["id"] for f in body["files"]]
+    assert str(img.id) in ids
+    assert str(vid.id) in ids
+    assert body["total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_trash_list_category_filter_does_not_leak_active_files(client, db_session):
+    """An ACTIVE file matching the category must never appear in the
+    trash list, regardless of ?category= filtering."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    active_img = await _create_file(db_session, owner=user, mime_type="image/jpeg")  # status defaults to ACTIVE
+    trashed_img = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="image/jpeg",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/files/trash?category=images", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    body = resp.json()
+    ids  = [f["id"] for f in body["files"]]
+    assert str(trashed_img.id) in ids
+    assert str(active_img.id) not in ids
+    assert body["total"] == 1
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Streaming URL
 # ═══════════════════════════════════════════════════════════════════════════════

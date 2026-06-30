@@ -271,6 +271,75 @@ async def test_storage_stats_breakdown_other_bytes_catches_truly_uncategorised(c
 
 
 @pytest.mark.asyncio
+async def test_storage_stats_breakdown_count_fields_present(client, db_session):
+    """Response must include a per-category file COUNT, not just bytes."""
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    breakdown = resp.json()["breakdown"]
+    for field in (
+        "images_count", "videos_count", "audio_count",
+        "documents_count", "apps_count", "other_count",
+    ):
+        assert field in breakdown, f"{field} missing from storage stats breakdown"
+
+
+@pytest.mark.asyncio
+async def test_storage_stats_breakdown_counts_match_uploaded_files(client, db_session):
+    """Counts must reflect the actual number of ACTIVE files per category,
+    independently of the byte totals."""
+    user = await _create_user(db_session, tier=UserTier.FREE, storage_used_bytes=23 * ONE_MB)
+
+    await _create_file(db_session, owner=user, mime_type="image/jpeg", size_bytes=5 * ONE_MB)
+    await _create_file(db_session, owner=user, mime_type="image/png",  size_bytes=5 * ONE_MB)
+    await _create_file(db_session, owner=user, mime_type="video/mp4",  size_bytes=10 * ONE_MB)
+    await _create_file(db_session, owner=user, mime_type="application/pdf", size_bytes=2 * ONE_MB)
+    await _create_file(db_session, owner=user, mime_type="application/zip", size_bytes=1 * ONE_MB)
+    # A TRASHED file must NOT be counted, even though it would match a category.
+    await _create_file(db_session, owner=user, mime_type="image/jpeg",
+                        size_bytes=1 * ONE_MB, status=FileStatus.TRASH)
+
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    breakdown = resp.json()["breakdown"]
+    assert breakdown["images_count"]    == 2
+    assert breakdown["videos_count"]    == 1
+    assert breakdown["audio_count"]     == 0
+    assert breakdown["documents_count"] == 1
+    assert breakdown["apps_count"]      == 1
+    assert breakdown["other_count"]     == 0
+
+
+@pytest.mark.asyncio
+async def test_storage_stats_breakdown_other_count_for_uncategorised_file(client, db_session):
+    """A file with an unmatched mime_type increments other_count by 1."""
+    from app.models import File
+    import uuid
+
+    custom_size = 4 * ONE_MB
+    user = await _create_user(db_session, tier=UserTier.FREE, storage_used_bytes=custom_size)
+
+    stored = f"{uuid.uuid4()}.bin"
+    f = File(
+        owner_id=user.id,
+        original_filename="mystery.bin",
+        stored_filename=stored,
+        file_extension=".bin",
+        mime_type="application/x-custom-unknown",
+        size_bytes=custom_size,
+        b2_key=f"originals/{user.id}/{stored}",
+        status=FileStatus.ACTIVE,
+        upload_confirmed=True,
+    )
+    db_session.add(f)
+    await db_session.commit()
+
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    breakdown = resp.json()["breakdown"]
+    assert breakdown["other_count"] == 1
+    assert breakdown["images_count"] == 0
+
+
+@pytest.mark.asyncio
 async def test_storage_stats_breakdown_trashed_files_not_counted(client, db_session):
     """TRASH files must NOT appear in the category breakdown — only ACTIVE files counted."""
     from datetime import datetime, timezone
@@ -578,3 +647,278 @@ async def test_storage_stats_contacts_do_not_affect_storage_bytes(client, db_ses
     body = resp.json()
     assert body["storage_used_bytes"]   == 0
     assert body["storage_used_percent"] == 0.0
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Profile Picture
+#   POST   /api/v1/users/me/profile-picture/upload-url
+#   POST   /api/v1/users/me/profile-picture/confirm
+#   GET    /api/v1/users/me/profile-picture
+#   DELETE /api/v1/users/me/profile-picture
+# ═══════════════════════════════════════════════════════════════════════════════
+
+PP_UPLOAD_URL  = "/api/v1/users/me/profile-picture/upload-url"
+PP_CONFIRM_URL = "/api/v1/users/me/profile-picture/confirm"
+PP_GET_URL     = "/api/v1/users/me/profile-picture"
+
+MOCK_AVATAR_PRESIGNED_URL = "https://s3.backblaze.com/test-bucket/avatars/fake-presigned-url"
+MOCK_AVATAR_SIGNED_GET_URL = "https://s3.backblaze.com/test-bucket/avatars/fake-signed-get-url"
+
+
+def _b2_avatar_upload_mock():
+    """Mock B2 client for presigned PUT URL generation."""
+    m = MagicMock()
+    m.generate_presigned_url.return_value = MOCK_AVATAR_PRESIGNED_URL
+    return m
+
+
+def _b2_avatar_verify_mock(size: int = 100_000, content_type: str = "image/jpeg"):
+    """Mock B2 client whose HEAD check always succeeds (object exists)."""
+    m = MagicMock()
+    m.head_object.return_value = {
+        "ContentLength": size,
+        "ETag": '"avatar-etag"',
+        "ContentType": content_type,
+    }
+    m.generate_presigned_url.return_value = MOCK_AVATAR_SIGNED_GET_URL
+    return m
+
+
+def _b2_avatar_missing_mock():
+    """Mock B2 client whose HEAD check always fails (object NOT found)."""
+    from botocore.exceptions import ClientError
+    m = MagicMock()
+    m.head_object.side_effect = ClientError(
+        {"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject"
+    )
+    return m
+
+
+@pytest.mark.asyncio
+async def test_request_profile_picture_upload_success(client, db_session):
+    """Requesting an upload URL for a valid image returns a presigned URL
+    and a b2_key scoped to the user's own avatars/ prefix."""
+    user = await _create_user(db_session)
+    with patch("app.storage.get_b2_client", return_value=_b2_avatar_upload_mock()):
+        resp = await client.post(PP_UPLOAD_URL, json={
+            "filename": "selfie.jpg",
+            "file_size": 100_000,
+            "mime_type": "image/jpeg",
+        }, headers=_auth_headers(user))
+
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["upload_url"] == MOCK_AVATAR_PRESIGNED_URL
+    assert body["b2_key"].startswith(f"avatars/{user.id}/")
+    assert body["expires_in"] == 1800
+
+
+@pytest.mark.asyncio
+async def test_request_profile_picture_upload_rejects_non_image_mime(client, db_session):
+    """A non-image mime_type (e.g. a PDF) must be rejected with 422."""
+    user = await _create_user(db_session)
+    resp = await client.post(PP_UPLOAD_URL, json={
+        "filename": "doc.pdf",
+        "file_size": 100_000,
+        "mime_type": "application/pdf",
+    }, headers=_auth_headers(user))
+    assert resp.status_code == 422
+    assert resp.json()["error_code"] == "INVALID_PROFILE_PICTURE_TYPE"
+
+
+@pytest.mark.asyncio
+async def test_request_profile_picture_upload_rejects_oversized_file(client, db_session):
+    """A file larger than PROFILE_PICTURE_MAX_BYTES (5 MB) must be rejected."""
+    user = await _create_user(db_session)
+    resp = await client.post(PP_UPLOAD_URL, json={
+        "filename": "huge.jpg",
+        "file_size": 6 * ONE_MB,
+        "mime_type": "image/jpeg",
+    }, headers=_auth_headers(user))
+    assert resp.status_code == 413
+    assert resp.json()["error_code"] == "PROFILE_PICTURE_TOO_LARGE"
+
+
+@pytest.mark.asyncio
+async def test_request_profile_picture_upload_requires_auth(client):
+    resp = await client.post(PP_UPLOAD_URL, json={
+        "filename": "selfie.jpg", "file_size": 100_000, "mime_type": "image/jpeg",
+    })
+    assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_confirm_profile_picture_success(client, db_session):
+    """Confirming a valid b2_key sets it as the active picture and returns
+    a signed URL for it."""
+    user = await _create_user(db_session)
+    b2_key = f"avatars/{user.id}/new-avatar.jpg"
+
+    with patch("app.storage.get_b2_client", return_value=_b2_avatar_verify_mock()):
+        resp = await client.post(PP_CONFIRM_URL, json={"b2_key": b2_key},
+                                  headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["profile_picture_url"] == MOCK_AVATAR_SIGNED_GET_URL
+
+    await db_session.refresh(user)
+    assert user.profile_picture_key == b2_key
+
+
+@pytest.mark.asyncio
+async def test_confirm_profile_picture_rejects_key_belonging_to_another_user(client, db_session):
+    """A b2_key under a different user's avatars/ prefix must be rejected —
+    this stops one user from confirming someone else's uploaded object."""
+    user = await _create_user(db_session)
+    other_user_id = (await _create_user(db_session)).id
+    forged_key = f"avatars/{other_user_id}/not-yours.jpg"
+
+    resp = await client.post(PP_CONFIRM_URL, json={"b2_key": forged_key},
+                              headers=_auth_headers(user))
+    assert resp.status_code == 403
+    assert resp.json()["error_code"] == "INVALID_PROFILE_PICTURE_KEY"
+
+
+@pytest.mark.asyncio
+async def test_confirm_profile_picture_missing_on_b2_returns_502(client, db_session):
+    """If the object never actually landed on B2, confirm must fail rather
+    than silently accept an unverified key."""
+    user = await _create_user(db_session)
+    b2_key = f"avatars/{user.id}/never-uploaded.jpg"
+
+    with patch("app.storage.get_b2_client", return_value=_b2_avatar_missing_mock()):
+        resp = await client.post(PP_CONFIRM_URL, json={"b2_key": b2_key},
+                                  headers=_auth_headers(user))
+
+    assert resp.status_code == 502
+    assert resp.json()["error_code"] == "UPLOAD_VERIFICATION_FAILED"
+
+
+@pytest.mark.asyncio
+async def test_confirm_profile_picture_deletes_old_avatar(client, db_session):
+    """Confirming a NEW picture must delete the previous one from B2 so
+    orphaned avatar objects don't accumulate."""
+    user = await _create_user(db_session)
+    old_key = f"avatars/{user.id}/old-avatar.jpg"
+    new_key = f"avatars/{user.id}/new-avatar.jpg"
+    user.profile_picture_key = old_key
+    db_session.add(user)
+    await db_session.commit()
+
+    mock_client = _b2_avatar_verify_mock()
+    with patch("app.storage.get_b2_client", return_value=mock_client):
+        resp = await client.post(PP_CONFIRM_URL, json={"b2_key": new_key},
+                                  headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    mock_client.delete_object.assert_called_once()
+    _, kwargs = mock_client.delete_object.call_args
+    assert kwargs["Key"] == old_key
+
+    await db_session.refresh(user)
+    assert user.profile_picture_key == new_key
+
+
+@pytest.mark.asyncio
+async def test_get_profile_picture_returns_null_when_unset(client, db_session):
+    """A user with no profile picture must get profile_picture_url: null."""
+    user = await _create_user(db_session)
+    resp = await client.get(PP_GET_URL, headers=_auth_headers(user))
+    assert resp.status_code == 200
+    assert resp.json()["profile_picture_url"] is None
+
+
+@pytest.mark.asyncio
+async def test_get_profile_picture_returns_signed_url_when_set(client, db_session):
+    """A user with a profile picture must get a freshly signed URL."""
+    user = await _create_user(db_session)
+    user.profile_picture_key = f"avatars/{user.id}/avatar.jpg"
+    db_session.add(user)
+    await db_session.commit()
+
+    with patch("app.storage.get_b2_client", return_value=_b2_avatar_verify_mock()):
+        resp = await client.get(PP_GET_URL, headers=_auth_headers(user))
+
+    assert resp.status_code == 200
+    assert resp.json()["profile_picture_url"] == MOCK_AVATAR_SIGNED_GET_URL
+
+
+@pytest.mark.asyncio
+async def test_get_profile_picture_requires_auth(client):
+    resp = await client.get(PP_GET_URL)
+    assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_user_profile_includes_profile_picture_url(client, db_session):
+    """GET /users/me itself must also surface profile_picture_url, not just
+    the dedicated profile-picture endpoint."""
+    user = await _create_user(db_session)
+    user.profile_picture_key = f"avatars/{user.id}/avatar.jpg"
+    db_session.add(user)
+    await db_session.commit()
+
+    with patch("app.storage.get_b2_client", return_value=_b2_avatar_verify_mock()):
+        resp = await client.get("/api/v1/users/me", headers=_auth_headers(user))
+
+    assert resp.status_code == 200
+    assert resp.json()["profile_picture_url"] == MOCK_AVATAR_SIGNED_GET_URL
+
+
+@pytest.mark.asyncio
+async def test_delete_profile_picture_success(client, db_session):
+    """Deleting an existing profile picture removes it from B2 and clears
+    the field on the user record."""
+    user = await _create_user(db_session)
+    key = f"avatars/{user.id}/avatar.jpg"
+    user.profile_picture_key = key
+    db_session.add(user)
+    await db_session.commit()
+
+    mock_client = MagicMock()
+    with patch("app.storage.get_b2_client", return_value=mock_client):
+        resp = await client.delete(PP_GET_URL, headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    mock_client.delete_object.assert_called_once()
+    _, kwargs = mock_client.delete_object.call_args
+    assert kwargs["Key"] == key
+
+    await db_session.refresh(user)
+    assert user.profile_picture_key is None
+
+
+@pytest.mark.asyncio
+async def test_delete_profile_picture_returns_404_when_none_set(client, db_session):
+    """Deleting when no profile picture is set must return 404, not a
+    silent no-op."""
+    user = await _create_user(db_session)
+    resp = await client.delete(PP_GET_URL, headers=_auth_headers(user))
+    assert resp.status_code == 404
+    assert resp.json()["error_code"] == "PROFILE_PICTURE_NOT_FOUND"
+
+
+@pytest.mark.asyncio
+async def test_delete_profile_picture_requires_auth(client):
+    resp = await client.delete(PP_GET_URL)
+    assert resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_delete_account_also_deletes_profile_picture_from_b2(client, db_session):
+    """Account deletion must clean up the avatar object on B2 too, so it
+    doesn't end up orphaned after the user row is gone."""
+    user = await _create_user(db_session)
+    avatar_key = f"avatars/{user.id}/avatar.jpg"
+    user.profile_picture_key = avatar_key
+    db_session.add(user)
+    await db_session.commit()
+
+    mock_client = MagicMock()
+    with patch("app.storage.get_b2_client", return_value=mock_client):
+        resp = await client.delete("/api/v1/users/me", headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    mock_client.delete_objects.assert_called_once()
+    _, kwargs = mock_client.delete_objects.call_args
+    deleted_keys = [obj["Key"] for obj in kwargs["Delete"]["Objects"]]
+    assert avatar_key in deleted_keys

@@ -49,6 +49,10 @@ def build_trash_key(user_id: uuid.UUID, stored_filename: str) -> str:
     return f"{settings.B2_TRASH_PREFIX}/{user_id}/{stored_filename}"
 
 
+def build_avatar_key(user_id: uuid.UUID, stored_filename: str) -> str:
+    return f"{settings.B2_AVATARS_PREFIX}/{user_id}/{stored_filename}"
+
+
 def make_stored_filename(original_filename: str) -> str:
     """UUID-based safe filename that preserves the extension."""
     ext = ""

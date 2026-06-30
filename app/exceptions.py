@@ -94,6 +94,26 @@ class ContactNotFoundError(AppException):
     def __init__(self): super().__init__("Contact not found.", status.HTTP_404_NOT_FOUND)
 
 
+# ── Profile Picture ───────────────────────────────────────────────────────────
+class InvalidProfilePictureTypeError(AppException):
+    error_code = "INVALID_PROFILE_PICTURE_TYPE"
+    def __init__(self): super().__init__("Profile picture must be a JPEG, PNG, or WEBP image.", status.HTTP_422_UNPROCESSABLE_ENTITY)
+
+class ProfilePictureTooLargeError(AppException):
+    error_code = "PROFILE_PICTURE_TOO_LARGE"
+    def __init__(self, max_bytes: int):
+        mb = max_bytes // (1024 * 1024)
+        super().__init__(f"Profile picture exceeds the {mb} MB limit.", status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
+
+class ProfilePictureNotFoundError(AppException):
+    error_code = "PROFILE_PICTURE_NOT_FOUND"
+    def __init__(self): super().__init__("No profile picture is set for this account.", status.HTTP_404_NOT_FOUND)
+
+class InvalidProfilePictureKeyError(AppException):
+    error_code = "INVALID_PROFILE_PICTURE_KEY"
+    def __init__(self): super().__init__("This upload key does not belong to your account.", status.HTTP_403_FORBIDDEN)
+
+
 # ── Payments ──────────────────────────────────────────────────────────────────
 class InvalidPurchaseTokenError(AppException):
     error_code = "INVALID_PURCHASE_TOKEN"

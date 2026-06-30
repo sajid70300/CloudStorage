@@ -41,3 +41,5 @@ logs/
 Thumbs.db
 
 commands.txt
+
+debug_play_verify.py

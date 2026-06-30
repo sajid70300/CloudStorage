@@ -164,6 +164,55 @@ async def test_create_contact_invalid_phone_returns_422(client, db_session):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("phone_number", ["1", "11", "07"])
+async def test_create_contact_short_phone_number_accepted(client, db_session, phone_number):
+    """Phone numbers with fewer than 3 characters (e.g. short/speed-dial
+    codes) must be accepted, not rejected with 422."""
+    user = await _create_user(db_session)
+    resp = await client.post(
+        CONTACTS_URL,
+        json={"name": "Short Code", "phone_number": phone_number},
+        headers=_auth_headers(user),
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["phone_number"] == phone_number
+
+
+@pytest.mark.asyncio
+async def test_create_contact_short_phone_number_persists_to_db(client, db_session):
+    """A 1-2 character phone number must actually be saved, not just
+    accepted by validation."""
+    from app.models import Contact
+
+    user = await _create_user(db_session)
+    resp = await client.post(
+        CONTACTS_URL,
+        json={"name": "Ali", "phone_number": "22"},
+        headers=_auth_headers(user),
+    )
+    assert resp.status_code == 201
+    contact_id = uuid.UUID(resp.json()["id"])
+
+    contact = await db_session.get(Contact, contact_id)
+    assert contact is not None
+    assert contact.phone_number == "22"
+
+
+@pytest.mark.asyncio
+async def test_update_contact_short_phone_number_accepted(db_session, client):
+    """PATCH with a 1-2 character phone number must also be accepted."""
+    owner = await _create_user(db_session)
+    contact = await _create_contact(db_session, owner=owner)
+    resp = await client.patch(
+        f"{CONTACTS_URL}/{contact.id}",
+        json={"phone_number": "5"},
+        headers=_auth_headers(owner),
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["phone_number"] == "5"
+
+
+@pytest.mark.asyncio
 async def test_create_contact_requires_auth(client):
     """Creating a contact without a token must return 401."""
     resp = await client.post(

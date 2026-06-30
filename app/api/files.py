@@ -137,10 +137,27 @@ async def list_files(
 async def list_trash(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    category: Optional[str] = Query(
+        default=None,
+        description=(
+            "Filter by file category. "
+            "Accepted values: images, videos, audio, documents, apps. "
+            "Omit to return all trashed files."
+        ),
+    ),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Trashed files (paid users only — free users get permanent delete).
+
+    Optional ?category= filter narrows results to a specific type, using the
+    same mime_type rules as GET /files:
+      - images    → image/* mime types
+      - videos    → video/* mime types
+      - audio     → audio/* mime types
+      - documents → PDF, Word, Excel, PowerPoint, text files
+      - apps      → ZIP, APK, RAR, TAR, and other archive/package formats
+
     stream_url is intentionally not generated here — trash files are not
     displayed in the main app UI and do not need signed URLs.
     """
@@ -148,6 +165,8 @@ async def list_trash(
         return FileListResponse(files=[], total=0, page=page, page_size=page_size)
 
     query = select(File).where(File.owner_id == current_user.id, File.status == FileStatus.TRASH)
+    query = _apply_category_filter(query, category)
+
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
     files = await db.scalars(
         query.order_by(File.trashed_at.desc())

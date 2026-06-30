@@ -65,16 +65,23 @@ class UserResponse(BaseModel):
     # Subscription fields — None for free-tier users
     subscription_expires_at: Optional[datetime]
     play_product_id: Optional[str]
+    profile_picture_url: Optional[str] = None
     created_at: datetime
 
 
 class StorageCategoryBreakdown(BaseModel):
     images_bytes:    int
+    images_count:    int
     videos_bytes:    int
+    videos_count:    int
     audio_bytes:     int
+    audio_count:     int
     documents_bytes: int
+    documents_count: int
     apps_bytes:      int   # ZIP, APK, RAR, TAR, and other archive/package formats
+    apps_count:      int
     other_bytes:     int   # anything not matching the above categories
+    other_count:     int
     contacts_count:  int   # contacts have no file size — count is shown instead
 
 
@@ -89,6 +96,52 @@ class StorageStatsResponse(BaseModel):
 
 class UpgradeTierRequest(BaseModel):
     tier: str = Field(..., pattern="^(classic|essential|premium)$")
+
+
+# ── Profile Picture ───────────────────────────────────────────────────────────
+class ProfilePictureUploadRequest(BaseModel):
+    """
+    Step 1 of the profile picture upload flow — same shape as the general
+    UploadRequestSchema. Type/size limits are enforced in the route handler
+    (not here) so violations map to dedicated error codes the client can
+    branch on, consistent with how the general upload flow validates.
+    """
+    filename:  str = Field(..., min_length=1, max_length=512)
+    file_size: int = Field(..., gt=0)
+    mime_type: str = Field(..., min_length=3, max_length=128)
+
+    @field_validator("filename")
+    @classmethod
+    def sanitize_filename(cls, v: str) -> str:
+        v = v.strip().replace("..", "").replace("/", "").replace("\\", "")
+        if not v:
+            raise ValueError("Invalid filename.")
+        return v
+
+    @field_validator("mime_type")
+    @classmethod
+    def validate_mime(cls, v: str) -> str:
+        if "/" not in v:
+            raise ValueError("Invalid MIME type.")
+        return v.lower().strip()
+
+
+class ProfilePictureUploadResponse(BaseModel):
+    upload_url: str
+    b2_key:     str
+    expires_in: int
+
+
+class ConfirmProfilePictureRequest(BaseModel):
+    b2_key: str = Field(..., min_length=1, max_length=512)
+
+
+class ProfilePictureResponse(BaseModel):
+    profile_picture_url: Optional[str] = None
+
+
+class DeleteProfilePictureResponse(BaseModel):
+    message: str
 
 
 # ── Upload ────────────────────────────────────────────────────────────────────
@@ -182,7 +235,7 @@ class DeleteAccountResponse(BaseModel):
 class ContactCreateRequest(BaseModel):
     """Create a new contact. name and phone_number are both required."""
     name:         str = Field(..., min_length=1, max_length=200)
-    phone_number: str = Field(..., min_length=3, max_length=32)
+    phone_number: str = Field(..., min_length=1, max_length=32)
 
     @field_validator("name")
     @classmethod
@@ -197,7 +250,7 @@ class ContactCreateRequest(BaseModel):
     def validate_phone(cls, v: str) -> str:
         import re
         v = v.strip()
-        if not re.match(r"^\+?[\d\s\-().]{3,32}$", v):
+        if not re.match(r"^\+?[\d\s\-().]{1,32}$", v):
             raise ValueError("Invalid phone number format.")
         return v
 
@@ -205,7 +258,7 @@ class ContactCreateRequest(BaseModel):
 class ContactUpdateRequest(BaseModel):
     """Both fields are optional — send only what you want to change."""
     name:         Optional[str] = Field(None, min_length=1, max_length=200)
-    phone_number: Optional[str] = Field(None, min_length=3, max_length=32)
+    phone_number: Optional[str] = Field(None, min_length=1, max_length=32)
 
     @field_validator("name")
     @classmethod
@@ -222,7 +275,7 @@ class ContactUpdateRequest(BaseModel):
         if v is not None:
             import re
             v = v.strip()
-            if not re.match(r"^\+?[\d\s\-().]{3,32}$", v):
+            if not re.match(r"^\+?[\d\s\-().]{1,32}$", v):
                 raise ValueError("Invalid phone number format.")
         return v
 
