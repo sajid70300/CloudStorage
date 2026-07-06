@@ -43,3 +43,5 @@ Thumbs.db
 commands.txt
 
 debug_play_verify.py
+google-service-account.json
+debug_service_account.py

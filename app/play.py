@@ -54,7 +54,7 @@ logger = logging.getLogger(__name__)
 # IN_GRACE_PERIOD — payment failed but Google is still retrying (typically 3
 #                   days). We treat this as active — the user should not lose
 #                   access during Google's own retry window.
-_ACTIVE_STATES = {"ACTIVE", "IN_GRACE_PERIOD"}
+_ACTIVE_STATES = {"SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"}
 
 # ── Google OAuth2 token endpoint ──────────────────────────────────────────────
 _TOKEN_URL  = "https://oauth2.googleapis.com/token"
