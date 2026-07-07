@@ -78,9 +78,7 @@ class StorageCategoryBreakdown(BaseModel):
     audio_count:     int
     documents_bytes: int
     documents_count: int
-    apps_bytes:      int   # ZIP, APK, RAR, TAR, and other archive/package formats
-    apps_count:      int
-    other_bytes:     int   # anything not matching the above categories
+    other_bytes:     int   # anything not matching the above categories (incl. archives/packages)
     other_count:     int
     contacts_count:  int   # contacts have no file size — count is shown instead
 
@@ -216,6 +214,32 @@ class FileListResponse(BaseModel):
     page_size: int
 
 
+class TrashCategoryBreakdown(BaseModel):
+    """
+    Per-category file COUNTS for the Trash screen (images/videos/audio/
+    documents/other cards). Unlike StorageCategoryBreakdown, this has no
+    byte totals — trashed files don't count against storage quota display,
+    the UI only needs counts.
+
+    These counts always reflect ALL of the user's trashed files, regardless
+    of any ?category= filter applied to the file list in the same response
+    — so the Trash overview screen can render all 5 cards from one call.
+    """
+    images_count:    int
+    videos_count:    int
+    audio_count:     int
+    documents_count: int
+    other_count:     int   # anything not matching the above four categories
+
+
+class TrashListResponse(BaseModel):
+    files:           List[FileResponse]
+    total:            int
+    page:             int
+    page_size:        int
+    category_counts:  TrashCategoryBreakdown
+
+
 class DeleteFileResponse(BaseModel):
     file_id: UUID
     status: str
@@ -255,6 +279,19 @@ class ContactCreateRequest(BaseModel):
         return v
 
 
+class ContactBulkCreateRequest(BaseModel):
+    """
+    Create one or more contacts in a single request.
+
+    `contacts` must contain at least 1 and at most 500 items. Each item is
+    validated with the same rules as a single ContactCreateRequest (name
+    required/non-blank, phone_number required/valid format). If ANY item
+    in the list fails validation, the whole request is rejected with 422
+    and no contacts are created — this is an all-or-nothing operation.
+    """
+    contacts: List[ContactCreateRequest] = Field(..., min_length=1, max_length=500)
+
+
 class ContactUpdateRequest(BaseModel):
     """Both fields are optional — send only what you want to change."""
     name:         Optional[str] = Field(None, min_length=1, max_length=200)
@@ -288,6 +325,12 @@ class ContactResponse(BaseModel):
     phone_number: str
     created_at:   datetime
     updated_at:   datetime
+
+
+class ContactBulkCreateResponse(BaseModel):
+    """Returned after POST /contacts. Always a list, even for a single contact."""
+    contacts:      List[ContactResponse]
+    created_count: int
 
 
 class ContactListResponse(BaseModel):

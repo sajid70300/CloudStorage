@@ -115,9 +115,11 @@ async def test_storage_stats_breakdown_field_present(client, db_session):
     assert "videos_bytes"    in breakdown
     assert "audio_bytes"     in breakdown
     assert "documents_bytes" in breakdown
-    assert "apps_bytes"      in breakdown
     assert "other_bytes"     in breakdown
     assert "contacts_count"  in breakdown
+    # "apps" was removed as a category — its field must NOT be present.
+    assert "apps_bytes" not in breakdown
+    assert "apps_count" not in breakdown
 
 
 @pytest.mark.asyncio
@@ -131,7 +133,6 @@ async def test_storage_stats_breakdown_all_zeros_when_no_files(client, db_sessio
     assert breakdown["videos_bytes"]    == 0
     assert breakdown["audio_bytes"]     == 0
     assert breakdown["documents_bytes"] == 0
-    assert breakdown["apps_bytes"]      == 0
     assert breakdown["other_bytes"]     == 0
     assert breakdown["contacts_count"]  == 0
 
@@ -218,8 +219,10 @@ async def test_storage_stats_breakdown_documents_counted(client, db_session):
 
 
 @pytest.mark.asyncio
-async def test_storage_stats_breakdown_apps_bytes_counted(client, db_session):
-    """application/zip files must appear in apps_bytes, not other_bytes."""
+async def test_storage_stats_breakdown_zip_files_counted_as_other(client, db_session):
+    """application/zip files must appear in other_bytes, not any named
+    category — the 'apps' category was removed, so archive/package
+    formats now fall through to 'other' like any other uncategorised file."""
     zip_size = 20 * ONE_MB
     user = await _create_user(db_session, tier=UserTier.FREE, storage_used_bytes=zip_size)
     await _create_file(db_session, owner=user,
@@ -227,8 +230,7 @@ async def test_storage_stats_breakdown_apps_bytes_counted(client, db_session):
 
     resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
     breakdown = resp.json()["breakdown"]
-    assert breakdown["apps_bytes"]      == zip_size
-    assert breakdown["other_bytes"]     == 0
+    assert breakdown["other_bytes"]     == zip_size
     assert breakdown["images_bytes"]    == 0
     assert breakdown["videos_bytes"]    == 0
     assert breakdown["audio_bytes"]     == 0
@@ -263,7 +265,6 @@ async def test_storage_stats_breakdown_other_bytes_catches_truly_uncategorised(c
     resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
     breakdown = resp.json()["breakdown"]
     assert breakdown["other_bytes"]     == custom_size
-    assert breakdown["apps_bytes"]      == 0
     assert breakdown["images_bytes"]    == 0
     assert breakdown["videos_bytes"]    == 0
     assert breakdown["audio_bytes"]     == 0
@@ -279,9 +280,10 @@ async def test_storage_stats_breakdown_count_fields_present(client, db_session):
     breakdown = resp.json()["breakdown"]
     for field in (
         "images_count", "videos_count", "audio_count",
-        "documents_count", "apps_count", "other_count",
+        "documents_count", "other_count",
     ):
         assert field in breakdown, f"{field} missing from storage stats breakdown"
+    assert "apps_count" not in breakdown
 
 
 @pytest.mark.asyncio
@@ -305,8 +307,9 @@ async def test_storage_stats_breakdown_counts_match_uploaded_files(client, db_se
     assert breakdown["videos_count"]    == 1
     assert breakdown["audio_count"]     == 0
     assert breakdown["documents_count"] == 1
-    assert breakdown["apps_count"]      == 1
-    assert breakdown["other_count"]     == 0
+    # The zip file no longer has its own "apps" category — it now falls
+    # through to "other", same as any other uncategorised file.
+    assert breakdown["other_count"]     == 1
 
 
 @pytest.mark.asyncio

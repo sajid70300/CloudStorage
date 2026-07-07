@@ -2,14 +2,19 @@
 tests/test_contacts.py
 ───────────────────────
 Tests for:
-  POST   /api/v1/contacts          — create a contact
+  POST   /api/v1/contacts          — bulk-create one or more contacts
   GET    /api/v1/contacts          — list contacts (paginated, A→Z)
   GET    /api/v1/contacts/{id}     — get a single contact
   PATCH  /api/v1/contacts/{id}     — update name and/or phone number
   DELETE /api/v1/contacts/{id}     — delete a contact
 
+POST /api/v1/contacts request shape:
+  {"contacts": [{"name": "...", "phone_number": "..."}, ...]}
+A single contact is created by sending a list with exactly one item.
+Response shape: {"contacts": [ContactResponse, ...], "created_count": N}
+
 Covers:
-  Create:
+  Create (single, via a one-item list):
     - Happy path: returns 201 with correct fields
     - Name and phone_number are saved correctly
     - Missing name returns 422
@@ -17,6 +22,14 @@ Covers:
     - Blank name returns 422
     - Invalid phone number format returns 422
     - Requires auth
+
+  Create (bulk, multiple items in one request):
+    - Multiple contacts created in a single request, all persisted
+    - created_count matches the number of contacts sent
+    - Empty contacts list returns 422
+    - One invalid item among valid ones fails the WHOLE batch (422),
+      and none of the contacts are persisted (all-or-nothing)
+    - More than 500 contacts in one request returns 422
 
   List:
     - Returns only the current user's contacts
@@ -71,25 +84,30 @@ CONTACTS_URL = "/api/v1/contacts"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# POST /contacts — Create
+# POST /contacts — Create (single contact via a one-item list)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
 async def test_create_contact_returns_201(client, db_session):
-    """Happy path: creating a contact returns 201 with all expected fields."""
+    """Happy path: creating one contact (as a one-item list) returns 201
+    with all expected fields, wrapped in the bulk response shape."""
     user = await _create_user(db_session)
     resp = await client.post(
         CONTACTS_URL,
-        json={"name": "Ali Khan", "phone_number": "+923001234567"},
+        json={"contacts": [{"name": "Ali Khan", "phone_number": "+923001234567"}]},
         headers=_auth_headers(user),
     )
     assert resp.status_code == 201, resp.text
     body = resp.json()
-    assert body["name"]         == "Ali Khan"
-    assert body["phone_number"] == "+923001234567"
-    assert "id"         in body
-    assert "created_at" in body
-    assert "updated_at" in body
+    assert body["created_count"] == 1
+    assert len(body["contacts"]) == 1
+
+    contact = body["contacts"][0]
+    assert contact["name"]         == "Ali Khan"
+    assert contact["phone_number"] == "+923001234567"
+    assert "id"         in contact
+    assert "created_at" in contact
+    assert "updated_at" in contact
 
 
 @pytest.mark.asyncio
@@ -101,11 +119,11 @@ async def test_create_contact_persists_to_db(client, db_session):
     user = await _create_user(db_session)
     resp = await client.post(
         CONTACTS_URL,
-        json={"name": "Sara Ahmed", "phone_number": "03012345678"},
+        json={"contacts": [{"name": "Sara Ahmed", "phone_number": "03012345678"}]},
         headers=_auth_headers(user),
     )
     assert resp.status_code == 201
-    contact_id = resp.json()["id"]
+    contact_id = resp.json()["contacts"][0]["id"]
 
     async with AsyncSessionLocal() as s:
         contact = await s.get(Contact, uuid.UUID(contact_id))
@@ -121,7 +139,7 @@ async def test_create_contact_missing_name_returns_422(client, db_session):
     user = await _create_user(db_session)
     resp = await client.post(
         CONTACTS_URL,
-        json={"phone_number": "+923001234567"},
+        json={"contacts": [{"phone_number": "+923001234567"}]},
         headers=_auth_headers(user),
     )
     assert resp.status_code == 422
@@ -133,7 +151,7 @@ async def test_create_contact_missing_phone_returns_422(client, db_session):
     user = await _create_user(db_session)
     resp = await client.post(
         CONTACTS_URL,
-        json={"name": "Ali Khan"},
+        json={"contacts": [{"name": "Ali Khan"}]},
         headers=_auth_headers(user),
     )
     assert resp.status_code == 422
@@ -145,7 +163,7 @@ async def test_create_contact_blank_name_returns_422(client, db_session):
     user = await _create_user(db_session)
     resp = await client.post(
         CONTACTS_URL,
-        json={"name": "   ", "phone_number": "+923001234567"},
+        json={"contacts": [{"name": "   ", "phone_number": "+923001234567"}]},
         headers=_auth_headers(user),
     )
     assert resp.status_code == 422
@@ -157,7 +175,7 @@ async def test_create_contact_invalid_phone_returns_422(client, db_session):
     user = await _create_user(db_session)
     resp = await client.post(
         CONTACTS_URL,
-        json={"name": "Ali Khan", "phone_number": "not-a-phone!!"},
+        json={"contacts": [{"name": "Ali Khan", "phone_number": "not-a-phone!!"}]},
         headers=_auth_headers(user),
     )
     assert resp.status_code == 422
@@ -171,11 +189,11 @@ async def test_create_contact_short_phone_number_accepted(client, db_session, ph
     user = await _create_user(db_session)
     resp = await client.post(
         CONTACTS_URL,
-        json={"name": "Short Code", "phone_number": phone_number},
+        json={"contacts": [{"name": "Short Code", "phone_number": phone_number}]},
         headers=_auth_headers(user),
     )
     assert resp.status_code == 201, resp.text
-    assert resp.json()["phone_number"] == phone_number
+    assert resp.json()["contacts"][0]["phone_number"] == phone_number
 
 
 @pytest.mark.asyncio
@@ -187,11 +205,11 @@ async def test_create_contact_short_phone_number_persists_to_db(client, db_sessi
     user = await _create_user(db_session)
     resp = await client.post(
         CONTACTS_URL,
-        json={"name": "Ali", "phone_number": "22"},
+        json={"contacts": [{"name": "Ali", "phone_number": "22"}]},
         headers=_auth_headers(user),
     )
     assert resp.status_code == 201
-    contact_id = uuid.UUID(resp.json()["id"])
+    contact_id = uuid.UUID(resp.json()["contacts"][0]["id"])
 
     contact = await db_session.get(Contact, contact_id)
     assert contact is not None
@@ -217,7 +235,118 @@ async def test_create_contact_requires_auth(client):
     """Creating a contact without a token must return 401."""
     resp = await client.post(
         CONTACTS_URL,
-        json={"name": "Ali Khan", "phone_number": "+923001234567"},
+        json={"contacts": [{"name": "Ali Khan", "phone_number": "+923001234567"}]},
+    )
+    assert resp.status_code == 401
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# POST /contacts — Create (bulk: multiple contacts in one request)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_bulk_create_multiple_contacts_returns_201(client, db_session):
+    """Sending several contacts in one request creates all of them and
+    returns them all in the response, with a matching created_count."""
+    user = await _create_user(db_session)
+    resp = await client.post(
+        CONTACTS_URL,
+        json={"contacts": [
+            {"name": "Ali Khan",   "phone_number": "+923001234567"},
+            {"name": "Sara Ahmed", "phone_number": "03012345678"},
+            {"name": "Bilal Raza", "phone_number": "+923219876543"},
+        ]},
+        headers=_auth_headers(user),
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["created_count"] == 3
+    names = {c["name"] for c in body["contacts"]}
+    assert names == {"Ali Khan", "Sara Ahmed", "Bilal Raza"}
+    # every created contact must have a unique id
+    ids = {c["id"] for c in body["contacts"]}
+    assert len(ids) == 3
+
+
+@pytest.mark.asyncio
+async def test_bulk_create_multiple_contacts_all_persist_to_db(client, db_session):
+    """All contacts from a bulk request must actually be saved to the DB,
+    not just returned in the response."""
+    user = await _create_user(db_session)
+    resp = await client.post(
+        CONTACTS_URL,
+        json={"contacts": [
+            {"name": "Contact One", "phone_number": "111"},
+            {"name": "Contact Two", "phone_number": "222"},
+        ]},
+        headers=_auth_headers(user),
+    )
+    assert resp.status_code == 201
+
+    list_resp = await client.get(CONTACTS_URL, headers=_auth_headers(user))
+    assert list_resp.status_code == 200
+    assert list_resp.json()["total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_bulk_create_empty_list_returns_422(client, db_session):
+    """An empty contacts list must be rejected with 422 — at least one
+    contact is required per request."""
+    user = await _create_user(db_session)
+    resp = await client.post(
+        CONTACTS_URL,
+        json={"contacts": []},
+        headers=_auth_headers(user),
+    )
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_bulk_create_one_invalid_item_fails_whole_batch(client, db_session):
+    """If any single item in the batch is invalid, the entire request must
+    be rejected with 422 and NONE of the contacts (not even the valid
+    ones) may be created — this is an all-or-nothing operation."""
+    user = await _create_user(db_session)
+    resp = await client.post(
+        CONTACTS_URL,
+        json={"contacts": [
+            {"name": "Valid Contact", "phone_number": "+923001234567"},
+            {"name": "   ", "phone_number": "123"},  # blank name — invalid
+        ]},
+        headers=_auth_headers(user),
+    )
+    assert resp.status_code == 422
+
+    # Confirm nothing was persisted, including the valid item.
+    list_resp = await client.get(CONTACTS_URL, headers=_auth_headers(user))
+    assert list_resp.json()["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_bulk_create_exceeding_max_items_returns_422(client, db_session):
+    """More than 500 contacts in a single request must be rejected with 422."""
+    user = await _create_user(db_session)
+    too_many = [
+        {"name": f"Contact {i}", "phone_number": "+9230000000{0:02d}".format(i % 100)}
+        for i in range(501)
+    ]
+    resp = await client.post(
+        CONTACTS_URL,
+        json={"contacts": too_many},
+        headers=_auth_headers(user),
+    )
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_bulk_create_requires_auth(client):
+    """Bulk-creating contacts without a token must return 401."""
+    resp = await client.post(
+        CONTACTS_URL,
+        json={"contacts": [
+            {"name": "Ali Khan", "phone_number": "+923001234567"},
+            {"name": "Sara Ahmed", "phone_number": "03012345678"},
+        ]},
     )
     assert resp.status_code == 401
 

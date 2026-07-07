@@ -10,7 +10,7 @@ from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
@@ -23,6 +23,7 @@ from app.models import File, FileStatus, User, UserTier
 from app.schemas import (
     DeleteFileResponse, FileListResponse, FileResponse,
     RestoreFileResponse, StreamUrlResponse,
+    TrashCategoryBreakdown, TrashListResponse,
 )
 from app import storage
 
@@ -30,7 +31,9 @@ router = APIRouter(prefix="/files", tags=["Files"])
 
 # ── Category → mime_type filter mapping ───────────────────────────────────────
 # These map the Android UI category names to SQL LIKE patterns on mime_type.
-# "apps" covers APKs and common archive/package formats.
+# NOTE: the "apps" category (APKs and archive/package formats) was removed
+# per product decision — those files now simply fall outside all named
+# categories and are returned only when no ?category= filter is applied.
 # None means no mime_type filter — return all file types.
 _CATEGORY_FILTERS: dict[str, list[str]] = {
     "images":    ["image/%"],
@@ -42,15 +45,6 @@ _CATEGORY_FILTERS: dict[str, list[str]] = {
         "application/vnd.openxmlformats-officedocument%",
         "application/vnd.ms-%",
         "text/%",
-    ],
-    "apps": [
-        "application/zip",
-        "application/x-zip-compressed",
-        "application/vnd.android.package-archive",
-        "application/octet-stream",
-        "application/x-rar-compressed",
-        "application/x-tar",
-        "application/gzip",
     ],
 }
 
@@ -82,7 +76,7 @@ async def list_files(
         default=None,
         description=(
             "Filter by file category. "
-            "Accepted values: images, videos, audio, documents, apps. "
+            "Accepted values: images, videos, audio, documents. "
             "Omit to return all files."
         ),
     ),
@@ -97,7 +91,6 @@ async def list_files(
       - videos    → video/* mime types
       - audio     → audio/* mime types
       - documents → PDF, Word, Excel, PowerPoint, text files
-      - apps      → ZIP, APK, RAR, TAR, and other archive/package formats
 
     Each file includes a stream_url — a 15-min signed URL the Android app
     can pass directly to Glide/Coil (images) or ExoPlayer (videos).
@@ -133,7 +126,7 @@ async def list_files(
     )
 
 
-@router.get("/trash", response_model=FileListResponse)
+@router.get("/trash", response_model=TrashListResponse)
 async def list_trash(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
@@ -141,7 +134,7 @@ async def list_trash(
         default=None,
         description=(
             "Filter by file category. "
-            "Accepted values: images, videos, audio, documents, apps. "
+            "Accepted values: images, videos, audio, documents. "
             "Omit to return all trashed files."
         ),
     ),
@@ -156,13 +149,27 @@ async def list_trash(
       - videos    → video/* mime types
       - audio     → audio/* mime types
       - documents → PDF, Word, Excel, PowerPoint, text files
-      - apps      → ZIP, APK, RAR, TAR, and other archive/package formats
 
     stream_url is intentionally not generated here — trash files are not
     displayed in the main app UI and do not need signed URLs.
+
+    The response also includes `category_counts` — a count of trashed files
+    per category (images/videos/audio/documents/other). This breakdown is
+    ALWAYS computed across every trashed file, regardless of the ?category=
+    filter applied to `files`/`total` above, so the Android Trash overview
+    screen (5 category cards) can be rendered from a single call. Drilling
+    into one category is a second call with ?category= set, using `files`
+    and `total` from that response as usual.
     """
     if current_user.tier == UserTier.FREE:
-        return FileListResponse(files=[], total=0, page=page, page_size=page_size)
+        empty_counts = TrashCategoryBreakdown(
+            images_count=0, videos_count=0, audio_count=0,
+            documents_count=0, other_count=0,
+        )
+        return TrashListResponse(
+            files=[], total=0, page=page, page_size=page_size,
+            category_counts=empty_counts,
+        )
 
     query = select(File).where(File.owner_id == current_user.id, File.status == FileStatus.TRASH)
     query = _apply_category_filter(query, category)
@@ -172,9 +179,13 @@ async def list_trash(
         query.order_by(File.trashed_at.desc())
         .offset((page - 1) * page_size).limit(page_size)
     )
-    return FileListResponse(
+
+    category_counts = await _trash_category_counts(db, current_user.id)
+
+    return TrashListResponse(
         files=[FileResponse.model_validate(f) for f in files],
         total=total or 0, page=page, page_size=page_size,
+        category_counts=category_counts,
     )
 
 
@@ -278,6 +289,51 @@ async def _get_owned_file(db, user_id: UUID, file_id: UUID) -> File:
     if f.owner_id != user_id:
         raise FileOwnershipError()
     return f
+
+
+async def _trash_category_counts(db: AsyncSession, user_id: UUID) -> TrashCategoryBreakdown:
+    """
+    Count trashed files per category for one user, in a single query —
+    used by GET /files/trash to populate the Android Trash overview screen
+    (5 category cards) without requiring 5 separate API calls.
+
+    Mirrors the mime_type rules used everywhere else in this file and in
+    GET /users/me/storage, minus the byte sums (the Trash screen only
+    needs counts).
+    """
+    is_image    = File.mime_type.like("image/%")
+    is_video    = File.mime_type.like("video/%")
+    is_audio    = File.mime_type.like("audio/%")
+    is_document = (
+        File.mime_type.like("text/%")
+        | File.mime_type.like("application/pdf")
+        | File.mime_type.like("application/msword")
+        | File.mime_type.like("application/vnd.openxmlformats-officedocument%")
+        | File.mime_type.like("application/vnd.ms-%")
+    )
+
+    result = await db.execute(
+        select(
+            func.count(case((is_image, File.id))).label("images_count"),
+            func.count(case((is_video, File.id))).label("videos_count"),
+            func.count(case((is_audio, File.id))).label("audio_count"),
+            func.count(case((is_document, File.id))).label("documents_count"),
+            func.count(File.id).label("total_count"),
+        )
+        .where(File.owner_id == user_id, File.status == FileStatus.TRASH)
+    )
+    row = result.one()
+
+    named_count = row.images_count + row.videos_count + row.audio_count + row.documents_count
+    other_count = max(0, row.total_count - named_count)
+
+    return TrashCategoryBreakdown(
+        images_count=row.images_count,
+        videos_count=row.videos_count,
+        audio_count=row.audio_count,
+        documents_count=row.documents_count,
+        other_count=other_count,
+    )
 
 
 async def _decrement_storage(db, user_id: UUID, bytes_removed: int) -> None:

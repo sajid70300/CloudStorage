@@ -13,6 +13,9 @@ Covers:
   - List files: stream_url present and populated for active files
   - List files: stream_url is None in trash list
   - Trash list hidden from free users
+  - Trash list: category_counts breakdown (images/videos/audio/documents/other)
+    is always present, correctly tallied, excludes ACTIVE files, isolated
+    per user, and unaffected by the ?category= filter on files/total
   - Stream URL generation (with CDN domain rewrite)
   - Stream URL: wrong owner rejected
   - Delete: free user = permanent delete (calls B2 delete)
@@ -31,6 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
+import uuid
 
 import pytest
 
@@ -169,6 +173,110 @@ async def test_trash_list_returns_trashed_files_for_paid_user(client, db_session
 
 
 @pytest.mark.asyncio
+async def test_trash_list_includes_category_counts_field(client, db_session):
+    """Every trash response must include a category_counts object with all
+    5 count fields — this is what the Android Trash overview screen reads
+    to render its 5 category cards."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    resp = await client.get("/api/v1/files/trash", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "category_counts" in body
+    for field in ("images_count", "videos_count", "audio_count",
+                  "documents_count", "other_count"):
+        assert field in body["category_counts"], f"{field} missing from category_counts"
+
+
+@pytest.mark.asyncio
+async def test_trash_list_category_counts_match_trashed_files(client, db_session):
+    """category_counts must correctly tally trashed files by mime type."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    for mime in ("image/jpeg", "image/png", "video/mp4", "application/pdf", "application/zip"):
+        await _create_file(
+            db_session, owner=user, status=FileStatus.TRASH, mime_type=mime,
+            trashed_at=now, trash_delete_at=now + timedelta(days=7),
+        )
+
+    resp = await client.get("/api/v1/files/trash", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    counts = resp.json()["category_counts"]
+    assert counts["images_count"]    == 2
+    assert counts["videos_count"]    == 1
+    assert counts["audio_count"]     == 0
+    assert counts["documents_count"] == 1
+    # application/zip has no category of its own anymore ("apps" removed) —
+    # it must roll into other_count.
+    assert counts["other_count"]     == 1
+
+
+@pytest.mark.asyncio
+async def test_trash_list_category_counts_ignore_category_query_param(client, db_session):
+    """category_counts must ALWAYS reflect every trashed file, even when
+    ?category= narrows down the `files`/`total` fields in the same response.
+    This is what lets the app build the 5-card overview and a filtered
+    list from the very same field, without 5 separate calls."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="image/jpeg",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+    await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="video/mp4",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/files/trash?category=images", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    body = resp.json()
+    # `files`/`total` ARE filtered to images only...
+    assert body["total"] == 1
+    # ...but category_counts still reports BOTH categories.
+    assert body["category_counts"]["images_count"] == 1
+    assert body["category_counts"]["videos_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_trash_list_category_counts_exclude_active_files(client, db_session):
+    """An ACTIVE file must never be counted in category_counts — only
+    files with status=TRASH count towards the Trash screen."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    await _create_file(db_session, owner=user, mime_type="image/jpeg")  # ACTIVE by default
+    await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="image/jpeg",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/files/trash", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    assert resp.json()["category_counts"]["images_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_trash_list_category_counts_isolated_per_user(client, db_session):
+    """User A's trashed files must never appear in User B's category_counts."""
+    user_a = await _create_user(db_session, tier=UserTier.CLASSIC,
+                                 uid=f"uid-ta-{uuid.uuid4().hex[:6]}",
+                                 email=f"ta-{uuid.uuid4().hex[:6]}@gmail.com")
+    user_b = await _create_user(db_session, tier=UserTier.CLASSIC,
+                                 uid=f"uid-tb-{uuid.uuid4().hex[:6]}",
+                                 email=f"tb-{uuid.uuid4().hex[:6]}@gmail.com")
+    now = datetime.now(timezone.utc)
+    await _create_file(
+        db_session, owner=user_b, status=FileStatus.TRASH, mime_type="image/jpeg",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/files/trash", headers=_auth_headers(user_a))
+    assert resp.status_code == 200
+    counts = resp.json()["category_counts"]
+    assert counts["images_count"] == 0
+    assert all(v == 0 for v in counts.values())
+
+
+@pytest.mark.asyncio
 async def test_trash_list_stream_url_is_null(client, db_session):
     """Trash list must NOT generate stream URLs — stream_url must be null."""
     user = await _create_user(db_session, tier=UserTier.CLASSIC)
@@ -186,7 +294,8 @@ async def test_trash_list_stream_url_is_null(client, db_session):
 
 @pytest.mark.asyncio
 async def test_trash_list_always_empty_for_free_user(client, db_session):
-    """Free users always get an empty trash list (architecture requirement)."""
+    """Free users always get an empty trash list (architecture requirement),
+    including a fully-zeroed category_counts breakdown."""
     user = await _create_user(db_session, tier=UserTier.FREE, trial_expired=True)
     now  = datetime.now(timezone.utc)
     await _create_file(
@@ -195,7 +304,9 @@ async def test_trash_list_always_empty_for_free_user(client, db_session):
     )
     resp = await client.get("/api/v1/files/trash", headers=_auth_headers(user))
     assert resp.status_code == 200
-    assert resp.json()["total"] == 0
+    body = resp.json()
+    assert body["total"] == 0
+    assert all(v == 0 for v in body["category_counts"].values())
 
 
 @pytest.mark.asyncio
@@ -223,29 +334,6 @@ async def test_trash_list_category_filter_images_returns_only_images(client, db_
 
 
 @pytest.mark.asyncio
-async def test_trash_list_category_filter_apps_returns_only_apps(client, db_session):
-    """?category=apps on trash must match archive/package mime types only."""
-    user = await _create_user(db_session, tier=UserTier.CLASSIC)
-    now  = datetime.now(timezone.utc)
-    zip_f = await _create_file(
-        db_session, owner=user, status=FileStatus.TRASH, mime_type="application/zip",
-        trashed_at=now, trash_delete_at=now + timedelta(days=7),
-    )
-    doc_f = await _create_file(
-        db_session, owner=user, status=FileStatus.TRASH, mime_type="application/pdf",
-        trashed_at=now, trash_delete_at=now + timedelta(days=7),
-    )
-
-    resp = await client.get("/api/v1/files/trash?category=apps", headers=_auth_headers(user))
-    assert resp.status_code == 200
-    body = resp.json()
-    ids  = [f["id"] for f in body["files"]]
-    assert str(zip_f.id) in ids
-    assert str(doc_f.id) not in ids
-    assert body["total"] == 1
-
-
-@pytest.mark.asyncio
 async def test_trash_list_no_category_returns_all_trashed_files(client, db_session):
     """Omitting ?category= on trash must return every trashed file, as before."""
     user = await _create_user(db_session, tier=UserTier.CLASSIC)
@@ -265,6 +353,32 @@ async def test_trash_list_no_category_returns_all_trashed_files(client, db_sessi
     ids  = [f["id"] for f in body["files"]]
     assert str(img.id) in ids
     assert str(vid.id) in ids
+    assert body["total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_trash_list_category_apps_removed_falls_back_to_all(client, db_session):
+    """The 'apps' category has been removed from _CATEGORY_FILTERS. It is
+    now an unrecognised category string, so per the existing safe-fallback
+    rule it must return ALL trashed files rather than erroring or filtering
+    anything out."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    zip_f = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="application/zip",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+    doc_f = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="application/pdf",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/files/trash?category=apps", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    body = resp.json()
+    ids  = [f["id"] for f in body["files"]]
+    assert str(zip_f.id) in ids
+    assert str(doc_f.id) in ids
     assert body["total"] == 2
 
 
@@ -532,7 +646,7 @@ async def test_restore_active_file_returns_404(client, db_session):
     assert resp.status_code == 404
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Category Filter  (?category=images|videos|audio|documents|apps)
+# Category Filter  (?category=images|videos|audio|documents)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
@@ -611,8 +725,11 @@ async def test_category_filter_documents_returns_only_documents(client, db_sessi
 
 
 @pytest.mark.asyncio
-async def test_category_filter_apps_returns_only_apps(client, db_session):
-    """?category=apps must return ZIP/APK/archive files only."""
+async def test_category_apps_removed_falls_back_to_all_files(client, db_session):
+    """The 'apps' category has been removed from _CATEGORY_FILTERS. It is
+    now an unrecognised category string, so per the existing safe-fallback
+    rule ?category=apps must return ALL active files rather than erroring
+    or filtering anything out."""
     user = await _create_user(db_session)
     apk  = await _create_file(db_session, owner=user,
                                mime_type="application/vnd.android.package-archive")
@@ -627,8 +744,8 @@ async def test_category_filter_apps_returns_only_apps(client, db_session):
     ids = [f["id"] for f in resp.json()["files"]]
     assert str(apk.id)  in ids
     assert str(zip_.id) in ids
-    assert str(img.id)  not in ids
-    assert resp.json()["total"] == 2
+    assert str(img.id)  in ids
+    assert resp.json()["total"] == 3
 
 
 @pytest.mark.asyncio

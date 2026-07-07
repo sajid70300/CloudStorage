@@ -56,8 +56,10 @@ async def storage_stats(
       videos    — mime_type starting with 'video/'
       audio     — mime_type starting with 'audio/'
       documents — PDF, Word, Excel, PowerPoint, text files
-      apps      — ZIP, APK, RAR, TAR, GZip, and other archive/package formats
-      other     — anything not matching the above five categories
+      other     — anything not matching the above four categories
+                  (this now includes ZIP, APK, RAR, TAR, GZip, and other
+                  archive/package formats, since the "apps" category was
+                  removed)
 
     Contacts are counted separately (contacts_count) — they consume no storage
     quota because they are plain database rows with no file on Backblaze B2,
@@ -82,16 +84,6 @@ async def storage_stats(
         | File.mime_type.like("application/vnd.openxmlformats-officedocument%")
         | File.mime_type.like("application/vnd.ms-%")
     )
-    is_app = (
-        File.mime_type.like("application/zip")
-        | File.mime_type.like("application/x-zip-compressed")
-        | File.mime_type.like("application/vnd.android.package-archive")
-        | File.mime_type.like("application/octet-stream")
-        | File.mime_type.like("application/x-rar-compressed")
-        | File.mime_type.like("application/x-tar")
-        | File.mime_type.like("application/gzip")
-    )
-
     result = await db.execute(
         select(
             # images
@@ -110,10 +102,6 @@ async def storage_stats(
             func.coalesce(func.sum(case((is_document, File.size_bytes), else_=0)), 0).label("documents_bytes"),
             func.count(case((is_document, File.id))).label("documents_count"),
 
-            # apps — archives and package formats
-            func.coalesce(func.sum(case((is_app, File.size_bytes), else_=0)), 0).label("apps_bytes"),
-            func.count(case((is_app, File.id))).label("apps_count"),
-
             # total ACTIVE files for this user — used to derive "other_count" below
             func.count(File.id).label("total_count"),
         )
@@ -125,16 +113,16 @@ async def storage_stats(
 
     row = result.one()
 
-    # "other" is whatever is left after all five named categories.
+    # "other" is whatever is left after all four named categories.
     named_total = (
         row.images_bytes + row.videos_bytes + row.audio_bytes
-        + row.documents_bytes + row.apps_bytes
+        + row.documents_bytes
     )
     other_bytes = max(0, current_user.storage_used_bytes - named_total)
 
     named_count = (
         row.images_count + row.videos_count + row.audio_count
-        + row.documents_count + row.apps_count
+        + row.documents_count
     )
     other_count = max(0, row.total_count - named_count)
 
@@ -159,8 +147,6 @@ async def storage_stats(
             audio_count=row.audio_count,
             documents_bytes=row.documents_bytes,
             documents_count=row.documents_count,
-            apps_bytes=row.apps_bytes,
-            apps_count=row.apps_count,
             other_bytes=other_bytes,
             other_count=other_count,
             contacts_count=contacts_count,

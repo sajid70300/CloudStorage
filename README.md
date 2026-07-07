@@ -28,7 +28,7 @@ A backend API for a cloud file storage platform — users can upload, manage, an
 │   │   ├── users.py       # Profile, storage stats breakdown, profile picture & account deletion
 │   │   ├── upload.py      # Presigned upload & confirm
 │   │   ├── files.py       # List & trash (both with ?category= filter), restore, delete
-│   │   ├── contacts.py    # Contacts CRUD (create, list, get, update, delete)
+│   │   ├── contacts.py    # Contacts CRUD (bulk create, list, get, update, delete)
 │   │   ├── payments.py    # Google Play subscription verification
 │   │   └── admin.py       # Admin dashboard routes
 │   ├── models.py          # DB models (User, File, Admin, DeviceToken, Contact)
@@ -48,7 +48,7 @@ A backend API for a cloud file storage platform — users can upload, manage, an
 ├── tests/
 │   ├── conftest.py        # Fixtures: _create_user, _create_file, _create_contact
 │   ├── test_auth.py
-│   ├── test_users.py      # Includes storage breakdown (apps_bytes, contacts_count)
+│   ├── test_users.py      # Includes storage breakdown (contacts_count)
 │   ├── test_upload.py
 │   ├── test_files.py      # Includes ?category= filter tests
 │   ├── test_contacts.py   # NEW — full CRUD test suite for contacts
@@ -93,10 +93,16 @@ Files are **never proxied through the server**:
 | `videos` | `video/*` mime types |
 | `audio` | `audio/*` mime types |
 | `documents` | PDF, Word, Excel, PowerPoint, plain text |
-| `apps` | ZIP, APK, RAR, TAR, GZip, and other archives |
 | *(omitted)* | All files |
 
-**Contacts** are served separately via `/api/v1/contacts` — they are stored in PostgreSQL, not Backblaze B2, and do not consume storage quota. Phone numbers may be as short as 1 character (e.g. short/speed-dial codes), up to 32 characters.
+> The `apps` category (ZIP, APK, RAR, TAR, GZip, and other archives) has been
+> removed. Files of those types are no longer a filterable category — they
+> are only returned when `?category=` is omitted, and their bytes/count now
+> roll up into `other_bytes` / `other_count` in the storage breakdown.
+
+`GET /api/v1/files/trash` accepts the same `?category=` filter for its `files`/`total` fields, and additionally always returns a `category_counts` object (`images_count`, `videos_count`, `audio_count`, `documents_count`, `other_count`) covering **every** trashed file regardless of that filter — so the Trash overview screen (5 category cards) can be built from a single call instead of one call per category.
+
+**Contacts** are served separately via `/api/v1/contacts` — they are stored in PostgreSQL, not Backblaze B2, and do not consume storage quota. Phone numbers may be as short as 1 character (e.g. short/speed-dial codes), up to 32 characters. `POST /api/v1/contacts` accepts a **list** of contacts (1-500 per request) so multiple contacts can be saved in a single call; send a single-item list to save just one.
 
 ---
 
