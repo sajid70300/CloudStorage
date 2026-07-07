@@ -10,7 +10,7 @@ from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
@@ -53,17 +53,31 @@ def _apply_category_filter(query, category: Optional[str]):
     """
     Apply a mime_type WHERE clause to the query based on the category string.
     Returns the query unchanged if category is None or unrecognised.
+
+    "other" is handled separately from the rest: every other category is a
+    POSITIVE match ("mime_type IS LIKE this pattern"), but "other" means
+    "doesn't match ANY named category" — a NOT(...) over the exact same
+    patterns used by the four named categories below. Reusing the same
+    patterns (rather than hand-maintaining a second list) guarantees the
+    filtered list here always agrees with other_count/other_bytes in the
+    storage and trash breakdowns — a file can never be missing from every
+    count, or be double-counted in two of them.
     """
     if not category:
         return query
 
     key = category.lower()
+
+    if key == "other":
+        all_patterns = [p for patterns in _CATEGORY_FILTERS.values() for p in patterns]
+        conditions = [File.mime_type.like(p) for p in all_patterns]
+        return query.where(not_(or_(*conditions)))
+
     patterns = _CATEGORY_FILTERS.get(key)
     if not patterns:
         return query  # unknown category → return all (safe fallback)
 
     # Build OR conditions: mime_type LIKE 'image/%' OR mime_type LIKE 'video/%' ...
-    from sqlalchemy import or_
     conditions = [File.mime_type.like(p) for p in patterns]
     return query.where(or_(*conditions))
 
@@ -76,7 +90,7 @@ async def list_files(
         default=None,
         description=(
             "Filter by file category. "
-            "Accepted values: images, videos, audio, documents. "
+            "Accepted values: images, videos, audio, documents, other. "
             "Omit to return all files."
         ),
     ),
@@ -91,6 +105,8 @@ async def list_files(
       - videos    → video/* mime types
       - audio     → audio/* mime types
       - documents → PDF, Word, Excel, PowerPoint, text files
+      - other     → anything not matching the above four categories
+                    (ZIP, APK, RAR, TAR, and any other unrecognised type)
 
     Each file includes a stream_url — a 15-min signed URL the Android app
     can pass directly to Glide/Coil (images) or ExoPlayer (videos).
@@ -134,7 +150,7 @@ async def list_trash(
         default=None,
         description=(
             "Filter by file category. "
-            "Accepted values: images, videos, audio, documents. "
+            "Accepted values: images, videos, audio, documents, other. "
             "Omit to return all trashed files."
         ),
     ),
@@ -149,6 +165,10 @@ async def list_trash(
       - videos    → video/* mime types
       - audio     → audio/* mime types
       - documents → PDF, Word, Excel, PowerPoint, text files
+      - other     → anything not matching the above four categories
+                    (ZIP, APK, RAR, TAR, and any other unrecognised type) —
+                    filtering by ?category=other returns exactly the files
+                    counted in category_counts.other_count below
 
     stream_url is intentionally not generated here — trash files are not
     displayed in the main app UI and do not need signed URLs.

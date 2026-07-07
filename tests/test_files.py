@@ -383,6 +383,79 @@ async def test_trash_list_category_apps_removed_falls_back_to_all(client, db_ses
 
 
 @pytest.mark.asyncio
+async def test_trash_list_category_filter_other_returns_only_uncategorised(client, db_session):
+    """?category=other on the trash list must return only files that
+    don't match images/videos/audio/documents — the same rule as GET
+    /files — while excluding trashed files that DO belong to a named
+    category."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    zip_f = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="application/zip",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+    img_f = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="image/jpeg",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/files/trash?category=other", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    body = resp.json()
+    ids  = [f["id"] for f in body["files"]]
+    assert str(zip_f.id) in ids
+    assert str(img_f.id) not in ids
+    assert body["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_trash_list_category_other_filter_matches_other_count(client, db_session):
+    """The number of files returned by ?category=other must exactly equal
+    category_counts.other_count in that SAME response — the filtered list
+    and the reported count can never disagree, since both are derived
+    from the same mime_type patterns."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    for mime in ("application/zip", "application/vnd.android.package-archive",
+                 "application/x-custom-unknown"):
+        await _create_file(
+            db_session, owner=user, status=FileStatus.TRASH, mime_type=mime,
+            trashed_at=now, trash_delete_at=now + timedelta(days=7),
+        )
+    # A couple of named-category files that must NOT be counted as other.
+    await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="image/jpeg",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/files/trash?category=other", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total"] == 3
+    assert body["category_counts"]["other_count"] == 3
+    assert body["total"] == body["category_counts"]["other_count"]
+
+
+@pytest.mark.asyncio
+async def test_trash_list_category_filter_other_is_case_insensitive(client, db_session):
+    """?category=OTHER on the trash list must behave identically to
+    ?category=other."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    zip_f = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="application/zip",
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/files/trash?category=OTHER", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    body = resp.json()
+    ids  = [f["id"] for f in body["files"]]
+    assert str(zip_f.id) in ids
+    assert body["total"] == 1
+
+
+@pytest.mark.asyncio
 async def test_trash_list_category_filter_does_not_leak_active_files(client, db_session):
     """An ACTIVE file matching the category must never appear in the
     trash list, regardless of ?category= filtering."""
@@ -646,7 +719,7 @@ async def test_restore_active_file_returns_404(client, db_session):
     assert resp.status_code == 404
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Category Filter  (?category=images|videos|audio|documents)
+# Category Filter  (?category=images|videos|audio|documents|other)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
@@ -722,6 +795,73 @@ async def test_category_filter_documents_returns_only_documents(client, db_sessi
     assert str(img.id) not in ids
     assert str(vid.id) not in ids
     assert resp.json()["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_category_filter_other_returns_only_uncategorised_files(client, db_session):
+    """?category=other must return files that don't match images, videos,
+    audio, or documents — e.g. ZIP/APK/archive files and any unrecognised
+    mime type — while excluding files that DO belong to a named category."""
+    user  = await _create_user(db_session)
+    zip_  = await _create_file(db_session, owner=user, mime_type="application/zip")
+    apk   = await _create_file(db_session, owner=user,
+                                mime_type="application/vnd.android.package-archive")
+    mystery = await _create_file(db_session, owner=user, mime_type="application/x-custom-unknown")
+    img   = await _create_file(db_session, owner=user, mime_type="image/jpeg")
+    vid   = await _create_file(db_session, owner=user, mime_type="video/mp4")
+    audio = await _create_file(db_session, owner=user, mime_type="audio/mpeg")
+    pdf   = await _create_file(db_session, owner=user, mime_type="application/pdf")
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files?category=other",
+                                headers=_auth_headers(user))
+
+    assert resp.status_code == 200
+    ids = [f["id"] for f in resp.json()["files"]]
+    assert str(zip_.id)    in ids
+    assert str(apk.id)     in ids
+    assert str(mystery.id) in ids
+    assert str(img.id)     not in ids
+    assert str(vid.id)     not in ids
+    assert str(audio.id)   not in ids
+    assert str(pdf.id)     not in ids
+    assert resp.json()["total"] == 3
+
+
+@pytest.mark.asyncio
+async def test_category_filter_other_is_case_insensitive(client, db_session):
+    """?category=OTHER must behave identically to ?category=other."""
+    user = await _create_user(db_session)
+    zip_ = await _create_file(db_session, owner=user, mime_type="application/zip")
+    img  = await _create_file(db_session, owner=user, mime_type="image/jpeg")
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files?category=OTHER",
+                                headers=_auth_headers(user))
+
+    assert resp.status_code == 200
+    ids = [f["id"] for f in resp.json()["files"]]
+    assert str(zip_.id) in ids
+    assert str(img.id)  not in ids
+    assert resp.json()["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_category_filter_other_returns_empty_when_all_files_categorised(client, db_session):
+    """?category=other must return an empty list when every file belongs
+    to a named category — it should never fall back to "return everything"
+    the way an unrecognised category string does."""
+    user = await _create_user(db_session)
+    await _create_file(db_session, owner=user, mime_type="image/jpeg")
+    await _create_file(db_session, owner=user, mime_type="video/mp4")
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files?category=other",
+                                headers=_auth_headers(user))
+
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 0
+    assert resp.json()["files"] == []
 
 
 @pytest.mark.asyncio
