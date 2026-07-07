@@ -20,7 +20,6 @@ from app.database import get_db, AsyncSessionLocal
 from app.exceptions import (
     BlockedExtensionError, DailyUploadLimitError, FileSizeLimitError,
     FileNotFoundError, StorageQuotaExceededError, TrialExpiredError,
-    UploadVerificationError,
 )
 from app.models import File, FileStatus, User, UserTier
 from app.schemas import (
@@ -123,11 +122,24 @@ async def confirm_upload(
     if file_record.status == FileStatus.ACTIVE:
         return ConfirmUploadResponse(file_id=file_record.id)
 
-    # Verify file actually landed on B2
-    try:
-        meta = storage.verify_file_exists(file_record.b2_key)
-    except Exception:
-        raise UploadVerificationError()
+    # Verify file actually landed on B2.
+    #
+    # storage.verify_file_exists() already raises the correct, SPECIFIC error:
+    #   - UploadVerificationError (502, "UPLOAD_VERIFICATION_FAILED") only when
+    #     B2 confirms the object genuinely isn't there — retrying the upload
+    #     is the right fix.
+    #   - StorageServiceError (502, "STORAGE_SERVICE_ERROR") for anything else —
+    #     auth/permission failures, an expired or rotated B2 application key,
+    #     a wrong bucket, a timeout, or a B2-side outage. None of those mean
+    #     the file is missing, and retrying the upload won't fix them.
+    #
+    # Previously this was wrapped in `except Exception: raise
+    # UploadVerificationError()`, which discarded that distinction and
+    # reported every failure to the client as "verification failed, please
+    # retry the upload" — even when the real cause had nothing to do with
+    # the file being missing. Letting the specific exception propagate keeps
+    # the correct error_code and makes the real cause visible in logs.
+    meta = storage.verify_file_exists(file_record.b2_key)
 
     # Update file record
     file_record.status           = FileStatus.ACTIVE

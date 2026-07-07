@@ -170,8 +170,14 @@ async def list_trash(
                     filtering by ?category=other returns exactly the files
                     counted in category_counts.other_count below
 
-    stream_url is intentionally not generated here — trash files are not
-    displayed in the main app UI and do not need signed URLs.
+    Each file includes a stream_url — a signed URL the Android Trash screen
+    can use to render previews/thumbnails for trashed items, same as GET
+    /files. file_record.b2_key already points at the trash location for
+    TRASH-status files (delete_file() rewrites it when moving to trash), so
+    signing works exactly the same way as for active files. If signing fails
+    for a given file, stream_url is simply null for that file — one bad key
+    never breaks the whole list; the client can retry via GET
+    /files/{id}/stream for that item.
 
     The response also includes `category_counts` — a count of trashed files
     per category (images/videos/audio/documents/other). This breakdown is
@@ -194,16 +200,29 @@ async def list_trash(
     query = select(File).where(File.owner_id == current_user.id, File.status == FileStatus.TRASH)
     query = _apply_category_filter(query, category)
 
-    total = await db.scalar(select(func.count()).select_from(query.subquery()))
-    files = await db.scalars(
+    total     = await db.scalar(select(func.count()).select_from(query.subquery()))
+    file_rows = list(await db.scalars(
         query.order_by(File.trashed_at.desc())
         .offset((page - 1) * page_size).limit(page_size)
-    )
+    ))
+
+    file_responses = []
+    for f in file_rows:
+        response = FileResponse.model_validate(f)
+        try:
+            # f.b2_key already points at the trash-prefixed key — delete_file()
+            # rewrites it to the trash location at the moment a file is trashed.
+            response.stream_url = storage.signed_stream_url(f.b2_key)
+        except Exception:
+            # Never let a signing failure break the entire trash list.
+            # The client can call GET /files/{id}/stream individually as fallback.
+            response.stream_url = None
+        file_responses.append(response)
 
     category_counts = await _trash_category_counts(db, current_user.id)
 
     return TrashListResponse(
-        files=[FileResponse.model_validate(f) for f in files],
+        files=file_responses,
         total=total or 0, page=page, page_size=page_size,
         category_counts=category_counts,
     )

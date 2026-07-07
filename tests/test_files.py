@@ -11,7 +11,7 @@ Tests for:
 Covers:
   - List files pagination
   - List files: stream_url present and populated for active files
-  - List files: stream_url is None in trash list
+  - Trash list: stream_url present and populated for trashed files too
   - Trash list hidden from free users
   - Trash list: category_counts breakdown (images/videos/audio/documents/other)
     is always present, correctly tallied, excludes ACTIVE files, isolated
@@ -277,8 +277,36 @@ async def test_trash_list_category_counts_isolated_per_user(client, db_session):
 
 
 @pytest.mark.asyncio
-async def test_trash_list_stream_url_is_null(client, db_session):
-    """Trash list must NOT generate stream URLs — stream_url must be null."""
+async def test_trash_list_stream_url_populated(client, db_session):
+    """Every trashed file in the list must have stream_url populated, so the
+    Android Trash screen can render previews/thumbnails for trashed items."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH,
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+    await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH,
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        resp = await client.get("/api/v1/files/trash", headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    for f in resp.json()["files"]:
+        # Exact URL value isn't asserted — signed_stream_url() may rewrite
+        # the host via CDN_BASE_URL depending on env config.
+        assert f["stream_url"] is not None
+        assert isinstance(f["stream_url"], str)
+        assert len(f["stream_url"]) > 0
+
+
+@pytest.mark.asyncio
+async def test_trash_list_signing_failure_returns_null_stream_url(client, db_session):
+    """If B2 signing fails for a trashed file, stream_url is null for that
+    file — one bad key must not break the whole trash list."""
     user = await _create_user(db_session, tier=UserTier.CLASSIC)
     now  = datetime.now(timezone.utc)
     await _create_file(
@@ -286,10 +314,14 @@ async def test_trash_list_stream_url_is_null(client, db_session):
         trashed_at=now, trash_delete_at=now + timedelta(days=7),
     )
 
-    resp = await client.get("/api/v1/files/trash", headers=_auth_headers(user))
-    assert resp.status_code == 200
-    for f in resp.json()["files"]:
-        assert f["stream_url"] is None
+    broken_mock = MagicMock()
+    broken_mock.generate_presigned_url.side_effect = Exception("B2 signing error")
+
+    with patch("app.storage.get_b2_client", return_value=broken_mock):
+        resp = await client.get("/api/v1/files/trash", headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["files"][0]["stream_url"] is None
 
 
 @pytest.mark.asyncio

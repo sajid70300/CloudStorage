@@ -13,7 +13,9 @@ Covers:
   - Confirm upload: marks file ACTIVE, updates storage counter
   - Confirm upload: daily_upload_bytes incremented for FREE users only
   - Confirm upload: idempotent (double-confirm safe)
-  - Confirm upload: B2 verification failure returns 502
+  - Confirm upload: genuine B2 404 returns 502 UPLOAD_VERIFICATION_FAILED
+  - Confirm upload: non-404 B2 error (auth/permissions/etc) returns 502
+    STORAGE_SERVICE_ERROR — distinct from a genuinely missing file
   - Confirm upload: wrong owner returns 404
 """
 from __future__ import annotations
@@ -385,6 +387,36 @@ async def test_confirm_upload_b2_verification_failure_returns_502(client, db_ses
                                  headers=_auth_headers(user))
 
     assert resp.status_code in (502, 502), resp.text
+
+
+@pytest.mark.asyncio
+async def test_confirm_upload_b2_auth_failure_returns_storage_service_error(client, db_session):
+    """
+    If B2 rejects the HEAD check for a reason OTHER than "file not found"
+    (e.g. an expired/rotated application key, a permissions problem, or any
+    other non-404 B2 error), confirm must return STORAGE_SERVICE_ERROR — NOT
+    UPLOAD_VERIFICATION_FAILED. These are different problems with different
+    fixes: a real 404 means "please retry the upload"; an auth/permissions
+    failure means "something is wrong with storage config on our side" and
+    retrying the upload will never help. The two must stay distinguishable
+    to the client and in server logs.
+    """
+    from botocore.exceptions import ClientError
+
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    file = await _create_file(db_session, owner=user, status=FileStatus.PENDING)
+
+    bad_client = MagicMock()
+    bad_client.head_object.side_effect = ClientError(
+        {"Error": {"Code": "403", "Message": "InvalidAccessKeyId"}}, "HeadObject"
+    )
+
+    with patch("app.storage.get_b2_client", return_value=bad_client):
+        resp = await client.post(UPLOAD_CONFIRM_URL, json={"file_id": str(file.id)},
+                                 headers=_auth_headers(user))
+
+    assert resp.status_code == 502, resp.text
+    assert resp.json()["error_code"] == "STORAGE_SERVICE_ERROR"
 
 
 @pytest.mark.asyncio

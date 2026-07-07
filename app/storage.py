@@ -116,6 +116,21 @@ def signed_stream_url(b2_key: str) -> str:
 
 # ── Verify file exists (HEAD) ─────────────────────────────────────────────────
 def verify_file_exists(b2_key: str) -> dict:
+    """
+    HEAD the object on B2 to confirm the upload actually landed.
+
+    Raises exactly one of two DIFFERENT exceptions, on purpose:
+      - UploadVerificationError — B2 confirms the object genuinely isn't
+        there (404 / NoSuchKey). This really is "please retry the upload".
+      - StorageServiceError — anything else (auth/permission failure,
+        wrong bucket, expired/rotated credentials, timeout, DNS error,
+        B2-side outage, etc). This is NOT the user's fault and is not
+        solved by retrying the upload, so it must stay a distinct
+        error_code the client/ops can tell apart from a real missing file.
+
+    Both branches log the raw B2 error so the real cause is visible in
+    server logs instead of being swallowed silently.
+    """
     try:
         resp = get_b2_client().head_object(Bucket=settings.B2_BUCKET_NAME, Key=b2_key)
         return {
@@ -124,8 +139,18 @@ def verify_file_exists(b2_key: str) -> dict:
             "content_type": resp.get("ContentType", ""),
         }
     except ClientError as exc:
-        if exc.response["Error"]["Code"] in ("404", "NoSuchKey"):
+        error_code = exc.response.get("Error", {}).get("Code", "Unknown")
+        if error_code in ("404", "NoSuchKey"):
+            logger.warning(f"B2 verify_file_exists: object not found — key={b2_key}, code={error_code}")
             raise UploadVerificationError() from exc
+        logger.error(f"B2 verify_file_exists: non-404 B2 error — key={b2_key}, code={error_code}, detail={exc}")
+        raise StorageServiceError("Storage verification failed.") from exc
+    except Exception as exc:
+        # Non-ClientError failures (connect/read timeouts, DNS resolution
+        # errors, etc. from botocore/urllib3 don't come back as ClientError).
+        # These are storage-service problems, not "file missing" — must NOT
+        # be reported to the client as UploadVerificationError.
+        logger.error(f"B2 verify_file_exists: unexpected non-ClientError failure — key={b2_key}: {exc}")
         raise StorageServiceError("Storage verification failed.") from exc
 
 

@@ -200,7 +200,7 @@ class FileResponse(BaseModel):
     mime_type: str
     size_bytes: int
     status: str
-    stream_url: Optional[str] = None   # populated in list_files; None in list_trash
+    stream_url: Optional[str] = None   # populated in list_files and list_trash; null only if signing fails for that file
     trashed_at: Optional[datetime]
     trash_delete_at: Optional[datetime]
     created_at: datetime
