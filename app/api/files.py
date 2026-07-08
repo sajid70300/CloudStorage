@@ -320,6 +320,45 @@ async def restore_file(
     return RestoreFileResponse(file_id=file_record.id, message="File restored successfully.")
 
 
+@router.delete("/{file_id}/permanent", response_model=DeleteFileResponse)
+async def permanent_delete_trashed_file(
+    file_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Permanently delete a single trashed file right now — cannot be undone.
+
+    - Paid users only. Free users never have TRASH-status files (their
+      DELETE /files/{id} is already an immediate permanent delete), so this
+      always 404s for them — same behaviour as POST /files/{id}/restore.
+    - The target file must currently have status TRASH. Active files are
+      untouched by this endpoint — call DELETE /files/{id} first to move a
+      file to trash.
+    - Has the exact same effect as the scheduled Celery trash-cleanup job
+      (removes the object from B2's /trash/ location, marks the DB record
+      DELETED, decrements storage_used_bytes) — this just triggers it
+      immediately for one specific file instead of waiting up to 7 days.
+    """
+    if current_user.tier == UserTier.FREE:
+        raise FileNotFoundError()
+
+    file_record = await _get_owned_file(db, current_user.id, file_id)
+    if file_record.status != FileStatus.TRASH:
+        raise FileNotFoundError()
+
+    storage.permanent_delete(file_record.b2_key)
+    file_record.status = FileStatus.DELETED
+    await _decrement_storage(db, current_user.id, file_record.size_bytes)
+    db.add(file_record)
+    await db.flush()
+
+    return DeleteFileResponse(
+        file_id=file_id, status="deleted",
+        message="File permanently deleted.",
+    )
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 async def _get_owned_file(db, user_id: UUID, file_id: UUID) -> File:
     f = await db.get(File, file_id)

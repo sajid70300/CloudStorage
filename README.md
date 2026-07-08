@@ -27,7 +27,7 @@ A backend API for a cloud file storage platform — users can upload, manage, an
 │   │   ├── auth.py        # Auth routes (Google Sign-In, JWT refresh, device token)
 │   │   ├── users.py       # Profile, storage stats breakdown, profile picture & account deletion
 │   │   ├── upload.py      # Presigned upload & confirm
-│   │   ├── files.py       # List & trash (both with ?category= filter), restore, delete
+│   │   ├── files.py       # List & trash (both with ?category= filter), restore, delete, permanent delete
 │   │   ├── contacts.py    # Contacts CRUD (bulk create, list, get, update, delete)
 │   │   ├── payments.py    # Google Play subscription verification
 │   │   └── admin.py       # Admin dashboard routes
@@ -50,7 +50,7 @@ A backend API for a cloud file storage platform — users can upload, manage, an
 │   ├── test_auth.py
 │   ├── test_users.py      # Includes storage breakdown (contacts_count)
 │   ├── test_upload.py
-│   ├── test_files.py      # Includes ?category= filter tests
+│   ├── test_files.py      # Includes ?category= filter tests, permanent-delete tests
 │   ├── test_contacts.py   # NEW — full CRUD test suite for contacts
 │   ├── test_payments.py
 │   ├── test_celery_tasks.py
@@ -103,6 +103,36 @@ Files are **never proxied through the server**:
 `GET /api/v1/files/trash` accepts the same `?category=` filter for its `files`/`total` fields, and additionally always returns a `category_counts` object (`images_count`, `videos_count`, `audio_count`, `documents_count`, `other_count`) covering **every** trashed file regardless of that filter — so the Trash overview screen (5 category cards) can be built from a single call instead of one call per category.
 
 **Contacts** are served separately via `/api/v1/contacts` — they are stored in PostgreSQL, not Backblaze B2, and do not consume storage quota. Phone numbers may be as short as 1 character (e.g. short/speed-dial codes), up to 32 characters. `POST /api/v1/contacts` accepts a **list** of contacts (1-500 per request) so multiple contacts can be saved in a single call; send a single-item list to save just one.
+
+---
+
+## Permanent Delete From Trash
+
+`DELETE /api/v1/files/{file_id}/permanent` deletes a single trashed file immediately and irreversibly, instead of waiting for the scheduled 7-day cleanup.
+
+- **Paid users only.** Free users never have `TRASH`-status files (their `DELETE /files/{id}` is already an immediate permanent delete), so this always returns `404` for them — same behaviour as `POST /files/{id}/restore`.
+- The target file **must already be in trash** (`status == TRASH`). Calling this on an active file returns `404` — trash it first via `DELETE /files/{id}`.
+- Effect is identical to the scheduled Celery cleanup job: the object is removed from B2's `/trash/` location, the DB record is marked `DELETED`, and `storage_used_bytes` is decremented. This endpoint just triggers that outcome immediately for one specific file.
+- Cannot be undone — once called, the file cannot be restored.
+
+```
+DELETE /api/v1/files/{file_id}/permanent
+Authorization: Bearer <access_token>
+
+→ 200 OK
+{
+  "file_id": "…",
+  "status": "deleted",
+  "message": "File permanently deleted."
+}
+```
+
+| Response | Meaning |
+|---|---|
+| `200` | File permanently deleted |
+| `404` | File not found, not owned by you, not yet in trash, or you're on the free tier |
+| `403` | File belongs to another user |
+| `401` | Missing/invalid auth token |
 
 ---
 

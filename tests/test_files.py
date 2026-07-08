@@ -7,6 +7,7 @@ Tests for:
   GET    /api/v1/files/{id}/stream      — get signed streaming URL
   DELETE /api/v1/files/{id}             — delete file
   POST   /api/v1/files/{id}/restore     — restore from trash
+  DELETE /api/v1/files/{id}/permanent   — permanently delete a trashed file
 
 Covers:
   - List files pagination
@@ -25,6 +26,12 @@ Covers:
   - Restore: paid user can restore from trash
   - Restore: free user cannot restore (404)
   - Restore: file must be in trash to restore
+  - Permanent delete: paid user can permanently delete a trashed file (calls B2 delete)
+  - Permanent delete: decrements storage_used_bytes
+  - Permanent delete: free user cannot use it (404)
+  - Permanent delete: file must be in trash first (404 for active files)
+  - Permanent delete: nonexistent file returns 404
+  - Permanent delete: wrong owner returns 403
   - All endpoints require auth
 """
 from __future__ import annotations
@@ -749,6 +756,126 @@ async def test_restore_active_file_returns_404(client, db_session):
     resp = await client.post(f"/api/v1/files/{file.id}/restore",
                              headers=_auth_headers(user))
     assert resp.status_code == 404
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Permanent Delete From Trash
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@pytest.mark.asyncio
+async def test_paid_user_can_permanently_delete_trashed_file(client, db_session):
+    """Paid user can permanently delete a single trashed file immediately —
+    B2 delete_object must be called and the DB record marked DELETED."""
+    from app.database import AsyncSessionLocal
+    from app.models import File
+
+    now  = datetime.now(timezone.utc)
+    user = await _create_user(db_session, tier=UserTier.CLASSIC, storage_used_bytes=ONE_MB)
+    file = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, size_bytes=ONE_MB,
+        trashed_at=now, trash_delete_at=now + timedelta(days=5),
+    )
+
+    mock_b2 = MagicMock()
+    mock_b2.delete_object.return_value = {}
+
+    with patch("app.storage.get_b2_client", return_value=mock_b2):
+        resp = await client.delete(f"/api/v1/files/{file.id}/permanent",
+                                   headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["file_id"] == str(file.id)
+    assert body["status"]  == "deleted"
+
+    mock_b2.delete_object.assert_called_once()
+
+    async with AsyncSessionLocal() as s:
+        f = await s.get(File, file.id)
+        assert f.status == FileStatus.DELETED
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_decrements_storage(client, db_session):
+    """Permanently deleting a trashed file must decrement storage_used_bytes."""
+    from app.database import AsyncSessionLocal
+    from app.models import User
+
+    now  = datetime.now(timezone.utc)
+    user = await _create_user(db_session, tier=UserTier.PREMIUM, storage_used_bytes=ONE_MB)
+    file = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, size_bytes=ONE_MB,
+        trashed_at=now, trash_delete_at=now + timedelta(days=5),
+    )
+
+    with patch("app.storage.get_b2_client", return_value=MagicMock()):
+        await client.delete(f"/api/v1/files/{file.id}/permanent",
+                            headers=_auth_headers(user))
+
+    async with AsyncSessionLocal() as s:
+        u = await s.get(User, user.id)
+        assert u.storage_used_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_free_user_returns_404(client, db_session):
+    """Free users never have trashed files (their DELETE is already
+    permanent), so this endpoint always 404s them — same as restore."""
+    now  = datetime.now(timezone.utc)
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    file = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH,
+        trashed_at=now, trash_delete_at=now + timedelta(days=5),
+    )
+    resp = await client.delete(f"/api/v1/files/{file.id}/permanent",
+                               headers=_auth_headers(user))
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_active_file_returns_404(client, db_session):
+    """A file that is not yet in trash cannot be permanently deleted via
+    this endpoint — move it to trash first via DELETE /files/{id}."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    file = await _create_file(db_session, owner=user, status=FileStatus.ACTIVE)
+    resp = await client.delete(f"/api/v1/files/{file.id}/permanent",
+                               headers=_auth_headers(user))
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_nonexistent_file_returns_404(client, db_session):
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    resp = await client.delete(f"/api/v1/files/{uuid.uuid4()}/permanent",
+                               headers=_auth_headers(user))
+    assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_wrong_owner_returns_403(client, db_session):
+    """User B cannot permanently delete User A's trashed file."""
+    now    = datetime.now(timezone.utc)
+    user_a = await _create_user(db_session, tier=UserTier.CLASSIC,
+                                 uid=f"uid-pda-{uuid.uuid4().hex[:6]}",
+                                 email=f"pda-{uuid.uuid4().hex[:6]}@gmail.com")
+    user_b = await _create_user(db_session, tier=UserTier.CLASSIC,
+                                 uid=f"uid-pdb-{uuid.uuid4().hex[:6]}",
+                                 email=f"pdb-{uuid.uuid4().hex[:6]}@gmail.com")
+    file   = await _create_file(
+        db_session, owner=user_a, status=FileStatus.TRASH,
+        trashed_at=now, trash_delete_at=now + timedelta(days=5),
+    )
+
+    resp = await client.delete(f"/api/v1/files/{file.id}/permanent",
+                               headers=_auth_headers(user_b))
+    assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_requires_auth(client):
+    resp = await client.delete(f"/api/v1/files/{uuid.uuid4()}/permanent")
+    assert resp.status_code == 401
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Category Filter  (?category=images|videos|audio|documents|other)
