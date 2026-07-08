@@ -63,11 +63,29 @@ def make_stored_filename(original_filename: str) -> str:
 
 # ── Presigned upload URL (PUT) ────────────────────────────────────────────────
 def presigned_upload_url(b2_key: str, content_type: str, file_size: int) -> str:
+    """
+    file_size is accepted (and still enforced as a quota/limit check in
+    upload.py BEFORE this is called) but is deliberately NOT baked into the
+    signed URL as ContentLength.
+
+    Signing ContentLength forces the actual PUT's byte count to match this
+    declared value EXACTLY — if the real upload differs even slightly (e.g.
+    client-side compression/EXIF-stripping/re-encoding happening between the
+    size being read and the upload actually happening), B2 rejects the PUT
+    outright with a signature mismatch and the object never lands. That
+    produces a genuine 404 later at /upload/confirm — indistinguishable from
+    a real client bug, but actually caused by this over-strict signature.
+
+    The true final size is captured from B2's own HEAD response at confirm
+    time (see verify_file_exists / confirm_upload, which sets
+    file_record.size_bytes from B2 metadata, not from this declared value),
+    so nothing downstream depends on this value being byte-exact.
+    """
     try:
         url = get_b2_client().generate_presigned_url(
             ClientMethod="put_object",
             Params={"Bucket": settings.B2_BUCKET_NAME, "Key": b2_key,
-                    "ContentType": content_type, "ContentLength": file_size},
+                    "ContentType": content_type},
             ExpiresIn=settings.B2_PRESIGNED_UPLOAD_EXPIRY,
             HttpMethod="PUT",
         )
