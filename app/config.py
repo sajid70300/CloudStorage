@@ -88,9 +88,9 @@ class Settings(BaseSettings):
 
     # ── Business rules — storage quotas (bytes) ──────────────────
     FREE_STORAGE_BYTES: int      = 100 * 1024 ** 3   # 100 GB
-    CLASSIC_STORAGE_BYTES: int   = 100 * 1024 ** 3   # 100 GB
-    ESSENTIAL_STORAGE_BYTES: int = 200 * 1024 ** 3   # 200 GB
-    PREMIUM_STORAGE_BYTES: int   = 300 * 1024 ** 3   # 300 GB
+    CLASSIC_STORAGE_BYTES: int   = 250 * 1024 ** 3   # 250 GB
+    ESSENTIAL_STORAGE_BYTES: int = 350 * 1024 ** 3   # 350 GB
+    PREMIUM_STORAGE_BYTES: int   = 600 * 1024 ** 3   # 600 GB
 
     FREE_DAILY_UPLOAD_BYTES: int = 5 * 1024 ** 3     # 5 GB / day
     FREE_MAX_FILE_BYTES: int     = 1 * 1024 ** 3     # 1 GB / file

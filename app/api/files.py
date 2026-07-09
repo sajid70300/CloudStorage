@@ -179,18 +179,20 @@ async def list_trash(
     never breaks the whole list; the client can retry via GET
     /files/{id}/stream for that item.
 
-    The response also includes `category_counts` — a count of trashed files
-    per category (images/videos/audio/documents/other). This breakdown is
-    ALWAYS computed across every trashed file, regardless of the ?category=
-    filter applied to `files`/`total` above, so the Android Trash overview
-    screen (5 category cards) can be rendered from a single call. Drilling
-    into one category is a second call with ?category= set, using `files`
-    and `total` from that response as usual.
+    The response also includes `category_counts` — a per-category count AND
+    byte-size total for trashed files (images/videos/audio/documents/other).
+    This breakdown is ALWAYS computed across every trashed file, regardless
+    of the ?category= filter applied to `files`/`total` above, so the
+    Android Trash overview screen (5 category cards, each showing a count
+    and a size) can be rendered from a single call. Drilling into one
+    category is a second call with ?category= set, using `files` and
+    `total` from that response as usual.
     """
     if current_user.tier == UserTier.FREE:
         empty_counts = TrashCategoryBreakdown(
-            images_count=0, videos_count=0, audio_count=0,
-            documents_count=0, other_count=0,
+            images_bytes=0, images_count=0, videos_bytes=0, videos_count=0,
+            audio_bytes=0, audio_count=0, documents_bytes=0, documents_count=0,
+            other_bytes=0, other_count=0,
         )
         return TrashListResponse(
             files=[], total=0, page=page, page_size=page_size,
@@ -371,13 +373,17 @@ async def _get_owned_file(db, user_id: UUID, file_id: UUID) -> File:
 
 async def _trash_category_counts(db: AsyncSession, user_id: UUID) -> TrashCategoryBreakdown:
     """
-    Count trashed files per category for one user, in a single query —
-    used by GET /files/trash to populate the Android Trash overview screen
-    (5 category cards) without requiring 5 separate API calls.
+    Count AND sum bytes of trashed files per category for one user, in a
+    single query — used by GET /files/trash to populate the Android Trash
+    overview screen (5 category cards, each with a count and a size) without
+    requiring 5 separate API calls.
 
-    Mirrors the mime_type rules used everywhere else in this file and in
-    GET /users/me/storage, minus the byte sums (the Trash screen only
-    needs counts).
+    Mirrors the mime_type rules AND the bytes+count query shape used by
+    GET /users/me/storage's StorageCategoryBreakdown — the only difference
+    is the WHERE clause (status == TRASH here vs ACTIVE there), and that
+    other_bytes is derived from a fresh SUM(size_bytes) total rather than
+    the user's storage_used_bytes counter, since trashed files don't count
+    against that counter.
     """
     is_image    = File.mime_type.like("image/%")
     is_video    = File.mime_type.like("video/%")
@@ -392,24 +398,41 @@ async def _trash_category_counts(db: AsyncSession, user_id: UUID) -> TrashCatego
 
     result = await db.execute(
         select(
+            func.coalesce(func.sum(case((is_image, File.size_bytes), else_=0)), 0).label("images_bytes"),
             func.count(case((is_image, File.id))).label("images_count"),
+
+            func.coalesce(func.sum(case((is_video, File.size_bytes), else_=0)), 0).label("videos_bytes"),
             func.count(case((is_video, File.id))).label("videos_count"),
+
+            func.coalesce(func.sum(case((is_audio, File.size_bytes), else_=0)), 0).label("audio_bytes"),
             func.count(case((is_audio, File.id))).label("audio_count"),
+
+            func.coalesce(func.sum(case((is_document, File.size_bytes), else_=0)), 0).label("documents_bytes"),
             func.count(case((is_document, File.id))).label("documents_count"),
+
+            func.coalesce(func.sum(File.size_bytes), 0).label("total_bytes"),
             func.count(File.id).label("total_count"),
         )
         .where(File.owner_id == user_id, File.status == FileStatus.TRASH)
     )
     row = result.one()
 
+    named_bytes = row.images_bytes + row.videos_bytes + row.audio_bytes + row.documents_bytes
+    other_bytes = max(0, row.total_bytes - named_bytes)
+
     named_count = row.images_count + row.videos_count + row.audio_count + row.documents_count
     other_count = max(0, row.total_count - named_count)
 
     return TrashCategoryBreakdown(
+        images_bytes=row.images_bytes,
         images_count=row.images_count,
+        videos_bytes=row.videos_bytes,
         videos_count=row.videos_count,
+        audio_bytes=row.audio_bytes,
         audio_count=row.audio_count,
+        documents_bytes=row.documents_bytes,
         documents_count=row.documents_count,
+        other_bytes=other_bytes,
         other_count=other_count,
     )
 

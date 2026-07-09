@@ -15,8 +15,9 @@ Covers:
   - Trash list: stream_url present and populated for trashed files too
   - Trash list hidden from free users
   - Trash list: category_counts breakdown (images/videos/audio/documents/other)
-    is always present, correctly tallied, excludes ACTIVE files, isolated
-    per user, and unaffected by the ?category= filter on files/total
+    is always present, correctly tallied with BOTH counts and byte-size totals,
+    excludes ACTIVE files, isolated per user, and unaffected by the ?category=
+    filter on files/total
   - Stream URL generation (with CDN domain rewrite)
   - Stream URL: wrong owner rejected
   - Delete: free user = permanent delete (calls B2 delete)
@@ -182,26 +183,30 @@ async def test_trash_list_returns_trashed_files_for_paid_user(client, db_session
 @pytest.mark.asyncio
 async def test_trash_list_includes_category_counts_field(client, db_session):
     """Every trash response must include a category_counts object with all
-    5 count fields — this is what the Android Trash overview screen reads
-    to render its 5 category cards."""
+    5 count fields AND 5 byte-size fields — this is what the Android Trash
+    overview screen reads to render its 5 category cards (count + size)."""
     user = await _create_user(db_session, tier=UserTier.CLASSIC)
     resp = await client.get("/api/v1/files/trash", headers=_auth_headers(user))
     assert resp.status_code == 200
     body = resp.json()
     assert "category_counts" in body
     for field in ("images_count", "videos_count", "audio_count",
-                  "documents_count", "other_count"):
+                  "documents_count", "other_count",
+                  "images_bytes", "videos_bytes", "audio_bytes",
+                  "documents_bytes", "other_bytes"):
         assert field in body["category_counts"], f"{field} missing from category_counts"
 
 
 @pytest.mark.asyncio
 async def test_trash_list_category_counts_match_trashed_files(client, db_session):
-    """category_counts must correctly tally trashed files by mime type."""
+    """category_counts must correctly tally trashed files by mime type —
+    both the count AND the byte-size total for each category."""
     user = await _create_user(db_session, tier=UserTier.CLASSIC)
     now  = datetime.now(timezone.utc)
     for mime in ("image/jpeg", "image/png", "video/mp4", "application/pdf", "application/zip"):
         await _create_file(
             db_session, owner=user, status=FileStatus.TRASH, mime_type=mime,
+            size_bytes=ONE_MB,
             trashed_at=now, trash_delete_at=now + timedelta(days=7),
         )
 
@@ -215,6 +220,35 @@ async def test_trash_list_category_counts_match_trashed_files(client, db_session
     # application/zip has no category of its own anymore ("apps" removed) —
     # it must roll into other_count.
     assert counts["other_count"]     == 1
+
+    # Byte totals must match — 1 MB per file in this test.
+    assert counts["images_bytes"]    == 2 * ONE_MB
+    assert counts["videos_bytes"]    == 1 * ONE_MB
+    assert counts["audio_bytes"]     == 0
+    assert counts["documents_bytes"] == 1 * ONE_MB
+    assert counts["other_bytes"]     == 1 * ONE_MB
+
+
+@pytest.mark.asyncio
+async def test_trash_list_category_bytes_sum_varying_sizes(client, db_session):
+    """category_counts byte totals must correctly SUM sizes, not just count
+    files — verified with different-sized files in the same category."""
+    user = await _create_user(db_session, tier=UserTier.CLASSIC)
+    now  = datetime.now(timezone.utc)
+    await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="image/jpeg",
+        size_bytes=3 * ONE_MB, trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+    await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, mime_type="image/png",
+        size_bytes=7 * ONE_MB, trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+
+    resp = await client.get("/api/v1/files/trash", headers=_auth_headers(user))
+    assert resp.status_code == 200
+    counts = resp.json()["category_counts"]
+    assert counts["images_count"] == 2
+    assert counts["images_bytes"] == 10 * ONE_MB
 
 
 @pytest.mark.asyncio
@@ -459,6 +493,7 @@ async def test_trash_list_category_other_filter_matches_other_count(client, db_s
                  "application/x-custom-unknown"):
         await _create_file(
             db_session, owner=user, status=FileStatus.TRASH, mime_type=mime,
+            size_bytes=ONE_MB,
             trashed_at=now, trash_delete_at=now + timedelta(days=7),
         )
     # A couple of named-category files that must NOT be counted as other.
@@ -473,6 +508,8 @@ async def test_trash_list_category_other_filter_matches_other_count(client, db_s
     assert body["total"] == 3
     assert body["category_counts"]["other_count"] == 3
     assert body["total"] == body["category_counts"]["other_count"]
+    # 3 "other" files at 1 MB each — the image file must NOT be included.
+    assert body["category_counts"]["other_bytes"] == 3 * ONE_MB
 
 
 @pytest.mark.asyncio
@@ -757,7 +794,6 @@ async def test_restore_active_file_returns_404(client, db_session):
                              headers=_auth_headers(user))
     assert resp.status_code == 404
 
-
 # ═══════════════════════════════════════════════════════════════════════════════
 # Permanent Delete From Trash
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -875,7 +911,6 @@ async def test_permanent_delete_wrong_owner_returns_403(client, db_session):
 async def test_permanent_delete_requires_auth(client):
     resp = await client.delete(f"/api/v1/files/{uuid.uuid4()}/permanent")
     assert resp.status_code == 401
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Category Filter  (?category=images|videos|audio|documents|other)

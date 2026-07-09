@@ -257,9 +257,9 @@ async def test_free_user_trial_expired_blocks_upload(client, db_session):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tier,quota_gb", [
     (UserTier.FREE,      100),
-    (UserTier.CLASSIC,   100),
-    (UserTier.ESSENTIAL, 200),
-    (UserTier.PREMIUM,   300),
+    (UserTier.CLASSIC,   250),
+    (UserTier.ESSENTIAL, 350),
+    (UserTier.PREMIUM,   600),
 ])
 async def test_storage_quota_exceeded(client, db_session, tier, quota_gb):
     """Each tier rejects uploads that would exceed its quota."""

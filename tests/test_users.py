@@ -52,9 +52,9 @@ async def test_profile_returns_correct_quota_per_tier(client, db_session):
     """Storage quota in profile must match configured tier quotas."""
     expected = {
         UserTier.FREE:      100 * ONE_GB,
-        UserTier.CLASSIC:   100 * ONE_GB,
-        UserTier.ESSENTIAL: 200 * ONE_GB,
-        UserTier.PREMIUM:   300 * ONE_GB,
+        UserTier.CLASSIC:   250 * ONE_GB,
+        UserTier.ESSENTIAL: 350 * ONE_GB,
+        UserTier.PREMIUM:   600 * ONE_GB,
     }
     for tier, quota in expected.items():
         user = await _create_user(db_session, tier=tier)
@@ -387,9 +387,9 @@ async def test_storage_stats_paid_user_has_no_daily_limit(client, db_session):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("new_tier,expected_quota_gb", [
-    ("classic",   100),
-    ("essential", 200),
-    ("premium",   300),
+    ("classic",   250),
+    ("essential", 350),
+    ("premium",   600),
 ])
 async def test_upgrade_applies_correct_quota(client, db_session, new_tier, expected_quota_gb):
     """Upgrading to each paid tier sets the correct storage quota."""

@@ -216,20 +216,28 @@ class FileListResponse(BaseModel):
 
 class TrashCategoryBreakdown(BaseModel):
     """
-    Per-category file COUNTS for the Trash screen (images/videos/audio/
-    documents/other cards). Unlike StorageCategoryBreakdown, this has no
-    byte totals — trashed files don't count against storage quota display,
-    the UI only needs counts.
+    Per-category file counts AND byte totals for the Trash screen
+    (images/videos/audio/documents/other cards).
 
-    These counts always reflect ALL of the user's trashed files, regardless
-    of any ?category= filter applied to the file list in the same response
+    Mirrors StorageCategoryBreakdown's shape (bytes + count together per
+    category) so the Android Trash overview screen can render both the
+    count and the size for each of its 5 cards from one field, exactly
+    like the active-storage breakdown does.
+
+    These always reflect ALL of the user's trashed files, regardless of
+    any ?category= filter applied to the file list in the same response
     — so the Trash overview screen can render all 5 cards from one call.
     """
+    images_bytes:    int
     images_count:    int
+    videos_bytes:    int
     videos_count:    int
+    audio_bytes:     int
     audio_count:     int
+    documents_bytes: int
     documents_count: int
-    other_count:     int   # anything not matching the above four categories
+    other_bytes:     int   # anything not matching the above four categories
+    other_count:     int
 
 
 class TrashListResponse(BaseModel):

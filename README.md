@@ -27,7 +27,7 @@ A backend API for a cloud file storage platform — users can upload, manage, an
 │   │   ├── auth.py        # Auth routes (Google Sign-In, JWT refresh, device token)
 │   │   ├── users.py       # Profile, storage stats breakdown, profile picture & account deletion
 │   │   ├── upload.py      # Presigned upload & confirm
-│   │   ├── files.py       # List & trash (both with ?category= filter), restore, delete, permanent delete
+│   │   ├── files.py       # List & trash (both with ?category= filter), restore, delete
 │   │   ├── contacts.py    # Contacts CRUD (bulk create, list, get, update, delete)
 │   │   ├── payments.py    # Google Play subscription verification
 │   │   └── admin.py       # Admin dashboard routes
@@ -50,7 +50,7 @@ A backend API for a cloud file storage platform — users can upload, manage, an
 │   ├── test_auth.py
 │   ├── test_users.py      # Includes storage breakdown (contacts_count)
 │   ├── test_upload.py
-│   ├── test_files.py      # Includes ?category= filter tests, permanent-delete tests
+│   ├── test_files.py      # Includes ?category= filter tests
 │   ├── test_contacts.py   # NEW — full CRUD test suite for contacts
 │   ├── test_payments.py
 │   ├── test_celery_tasks.py
@@ -100,7 +100,7 @@ Files are **never proxied through the server**:
 > are only returned when `?category=` is omitted, and their bytes/count now
 > roll up into `other_bytes` / `other_count` in the storage breakdown.
 
-`GET /api/v1/files/trash` accepts the same `?category=` filter for its `files`/`total` fields, and additionally always returns a `category_counts` object (`images_count`, `videos_count`, `audio_count`, `documents_count`, `other_count`) covering **every** trashed file regardless of that filter — so the Trash overview screen (5 category cards) can be built from a single call instead of one call per category.
+`GET /api/v1/files/trash` accepts the same `?category=` filter for its `files`/`total` fields, and additionally always returns a `category_counts` object — `images_count`/`images_bytes`, `videos_count`/`videos_bytes`, `audio_count`/`audio_bytes`, `documents_count`/`documents_bytes`, `other_count`/`other_bytes` — covering **every** trashed file regardless of that filter, so the Trash overview screen (5 category cards, each with a count and a size) can be built from a single call instead of one call per category.
 
 **Contacts** are served separately via `/api/v1/contacts` — they are stored in PostgreSQL, not Backblaze B2, and do not consume storage quota. Phone numbers may be as short as 1 character (e.g. short/speed-dial codes), up to 32 characters. `POST /api/v1/contacts` accepts a **list** of contacts (1-500 per request) so multiple contacts can be saved in a single call; send a single-item list to save just one.
 

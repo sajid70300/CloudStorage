@@ -505,7 +505,7 @@
   }
 
   function quotaGB(tier) {
-    return { free: 100, classic: 100, essential: 200, premium: 300 }[tier] || 0;
+    return { free: 100, classic: 250, essential: 350, premium: 600 }[tier] || 0;
   }
 
   function quotaBytes(tier) { return quotaGB(tier) * 1024 ** 3; }
@@ -621,17 +621,17 @@
       <div class="stat-card">
         <div class="stat-label">Classic</div>
         <div class="stat-value">${fmt(d.classic_users)}</div>
-        <div class="stat-badge" style="background:var(--blue-bg);color:var(--blue-text)">100 GB</div>
+        <div class="stat-badge" style="background:var(--blue-bg);color:var(--blue-text)">250 GB</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">Essential</div>
         <div class="stat-value">${fmt(d.essential_users)}</div>
-        <div class="stat-badge" style="background:var(--teal-bg);color:var(--teal-text)">200 GB</div>
+        <div class="stat-badge" style="background:var(--teal-bg);color:var(--teal-text)">350 GB</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">Premium</div>
         <div class="stat-value">${fmt(d.premium_users)}</div>
-        <div class="stat-badge" style="background:var(--purple-bg);color:var(--purple-text)">300 GB</div>
+        <div class="stat-badge" style="background:var(--purple-bg);color:var(--purple-text)">600 GB</div>
       </div>
     `;
 
