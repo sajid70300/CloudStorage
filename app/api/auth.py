@@ -194,7 +194,7 @@ def _verify_firebase_token(id_token: str) -> dict:
                 raise InvalidTokenError()
             firebase_admin.initialize_app(credentials.Certificate(cred_path))
 
-        decoded = firebase_auth.verify_id_token(id_token)
+        decoded = firebase_auth.verify_id_token(id_token, clock_skew_seconds=10)
         return decoded
 
     except InvalidTokenError:
