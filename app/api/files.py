@@ -5,6 +5,7 @@ File management: list, stream, delete, restore, trash.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
@@ -278,7 +279,7 @@ async def delete_file(
         raise FileNotFoundError()
 
     if current_user.tier == UserTier.FREE:
-        storage.permanent_delete(file_record.b2_key)
+        await asyncio.to_thread(storage.permanent_delete, file_record.b2_key)
         file_record.status = FileStatus.DELETED
         await _decrement_storage(db, current_user.id, file_record.size_bytes)
         db.add(file_record)
@@ -286,7 +287,9 @@ async def delete_file(
         return DeleteFileResponse(file_id=file_id, status="deleted",
                                   message="File permanently deleted.")
     else:
-        trash_key = storage.move_to_trash(current_user.id, file_record.stored_filename)
+        trash_key = await asyncio.to_thread(
+            storage.move_to_trash, current_user.id, file_record.stored_filename
+        )
         now = datetime.now(timezone.utc)
         file_record.status         = FileStatus.TRASH
         file_record.b2_key         = trash_key
@@ -312,7 +315,9 @@ async def restore_file(
     if file_record.status != FileStatus.TRASH:
         raise FileNotFoundError()
 
-    originals_key             = storage.restore_from_trash(current_user.id, file_record.stored_filename)
+    originals_key             = await asyncio.to_thread(
+        storage.restore_from_trash, current_user.id, file_record.stored_filename
+    )
     file_record.status        = FileStatus.ACTIVE
     file_record.b2_key        = originals_key
     file_record.trashed_at    = None
@@ -349,7 +354,7 @@ async def permanent_delete_trashed_file(
     if file_record.status != FileStatus.TRASH:
         raise FileNotFoundError()
 
-    storage.permanent_delete(file_record.b2_key)
+    await asyncio.to_thread(storage.permanent_delete, file_record.b2_key)
     file_record.status = FileStatus.DELETED
     await _decrement_storage(db, current_user.id, file_record.size_bytes)
     db.add(file_record)

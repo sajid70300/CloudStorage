@@ -7,6 +7,7 @@ Upload flow:
 """
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
@@ -139,7 +140,15 @@ async def confirm_upload(
     # retry the upload" — even when the real cause had nothing to do with
     # the file being missing. Letting the specific exception propagate keeps
     # the correct error_code and makes the real cause visible in logs.
-    meta = storage.verify_file_exists(file_record.b2_key)
+    #
+    # storage.verify_file_exists() makes a real network call (HEAD) to B2
+    # and is synchronous (boto3). Run it in a worker thread via
+    # asyncio.to_thread so it doesn't block the event loop — otherwise a
+    # single slow/hanging B2 call would stall every other request being
+    # served by this worker process. Exceptions raised inside (including
+    # UploadVerificationError / StorageServiceError) propagate through
+    # normally once awaited.
+    meta = await asyncio.to_thread(storage.verify_file_exists, file_record.b2_key)
 
     # Update file record
     file_record.status           = FileStatus.ACTIVE

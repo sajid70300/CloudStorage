@@ -5,6 +5,7 @@ User profile, storage stats, tier upgrade, account deletion.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 
@@ -180,7 +181,9 @@ async def upgrade_tier(
         ))
         for f in trashed:
             try:
-                orig_key          = b2.restore_from_trash(current_user.id, f.stored_filename)
+                orig_key          = await asyncio.to_thread(
+                    b2.restore_from_trash, current_user.id, f.stored_filename
+                )
                 f.status          = FileStatus.ACTIVE
                 f.b2_key          = orig_key
                 f.trashed_at      = None
@@ -237,7 +240,7 @@ async def delete_account(
     # surface the error and the account is NOT deleted — user can retry.
     if b2_keys:
         try:
-            b2.batch_delete(b2_keys)
+            await asyncio.to_thread(b2.batch_delete, b2_keys)
             logger.info(f"[delete_account] Deleted {len(b2_keys)} B2 objects for user={user_id}")
         except Exception as exc:
             logger.error(f"[delete_account] B2 batch delete failed for user={user_id}: {exc}")
@@ -325,7 +328,7 @@ async def confirm_profile_picture(
         raise InvalidProfilePictureKeyError()
 
     try:
-        b2.verify_file_exists(data.b2_key)
+        await asyncio.to_thread(b2.verify_file_exists, data.b2_key)
     except Exception:
         raise UploadVerificationError()
 
@@ -336,7 +339,7 @@ async def confirm_profile_picture(
 
     if old_key and old_key != data.b2_key:
         try:
-            b2.permanent_delete(old_key)
+            await asyncio.to_thread(b2.permanent_delete, old_key)
         except Exception:
             # Don't fail the request over cleanup of the OLD picture —
             # the new one is already confirmed and active.
@@ -371,7 +374,7 @@ async def delete_profile_picture(
     if not current_user.profile_picture_key:
         raise ProfilePictureNotFoundError()
 
-    b2.permanent_delete(current_user.profile_picture_key)
+    await asyncio.to_thread(b2.permanent_delete, current_user.profile_picture_key)
 
     current_user.profile_picture_key = None
     db.add(current_user)

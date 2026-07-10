@@ -28,6 +28,7 @@ expiry scenarios with the same calendar date but a different time.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 
@@ -71,8 +72,16 @@ async def verify_purchase(
         raise InvalidPurchaseTokenError()
 
     # 2. Verify token with Google Play Developer API
+    #
+    # play.verify_subscription() makes real, synchronous network calls
+    # (httpx.get/post — including the OAuth2 token fetch inside
+    # _get_access_token when the cached token has expired). Run it in a
+    # worker thread via asyncio.to_thread so a slow/hanging call to Google
+    # doesn't block the event loop for every other request on this worker.
     try:
-        info = play.verify_subscription(data.purchase_token, data.play_product_id)
+        info = await asyncio.to_thread(
+            play.verify_subscription, data.purchase_token, data.play_product_id
+        )
     except Exception as exc:
         logger.error(
             f"[payments] Play API verification failed "
@@ -118,7 +127,9 @@ async def verify_purchase(
         restored = 0
         for f in trashed_files:
             try:
-                orig_key          = b2.restore_from_trash(current_user.id, f.stored_filename)
+                orig_key          = await asyncio.to_thread(
+                    b2.restore_from_trash, current_user.id, f.stored_filename
+                )
                 f.status          = FileStatus.ACTIVE
                 f.b2_key          = orig_key
                 f.trashed_at      = None

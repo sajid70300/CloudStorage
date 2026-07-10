@@ -24,7 +24,18 @@ services:
     image: redis:7-alpine
     container_name: cs_redis
     restart: unless-stopped
-    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    # noeviction (not allkeys-lru): this instance is the Celery broker AND
+    # result backend (CELERY_BROKER_URL / CELERY_RESULT_BACKEND), not a
+    # general-purpose cache — REDIS_URL isn't used for caching anywhere in
+    # the app today. allkeys-lru would silently evict pending task messages
+    # once memory fills, which for a task queue means silently DROPPED
+    # background jobs (trial expiry, trash cleanup, subscription checks)
+    # with no error anywhere. noeviction makes Redis reject new writes
+    # instead once full — a loud, visible failure (and an alert-worthy one)
+    # rather than silent data loss. If a general-purpose cache is added on
+    # REDIS_URL later, give it its own Redis instance/db with its own
+    # eviction policy rather than relaxing this one.
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy noeviction
     # No ports exposed — only accessible inside Docker network.
     volumes:
       - redis_data:/data

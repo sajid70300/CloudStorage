@@ -47,9 +47,27 @@ if settings.SENTRY_DSN:
     logger.info("Sentry initialized.")
 
 # ── Rate limiter ──────────────────────────────────────────────────────────────
+# storage_uri=None (the default) keeps slowapi's in-memory counters, which is
+# fine for a single process — but this app runs with multiple uvicorn workers
+# (`--workers 4` in docker-compose.yml), each an independent process with its
+# own memory. With in-memory storage every worker enforces the limit
+# separately, so the REAL effective limit is (configured limit × worker count)
+# and is inconsistent across requests depending on which worker handles them,
+# and resets on every restart/deploy. In production only, back the limiter
+# with Redis (already provisioned for Celery) so the count is shared across
+# every worker and host.
+#
+# Only in_production — not unconditionally — because this makes rate-limit
+# checks depend on Redis being reachable: if Redis is briefly unavailable,
+# requests would fail closed. In development/tests there's no Redis running
+# and only ever one process, so in-memory storage is both sufficient and
+# safer there. In production, docker-compose.yml already waits for Redis's
+# healthcheck before starting the API, so Redis is guaranteed reachable at
+# startup.
 limiter = Limiter(
     key_func=get_remote_address,
     default_limits=[f"{settings.RATE_LIMIT_PER_MINUTE}/minute"],
+    storage_uri=settings.REDIS_URL if settings.is_production else None,
 )
 
 

@@ -48,6 +48,45 @@ celery_app.conf.update(
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# Shared helper — keyset-paginated batch iteration
+# ═══════════════════════════════════════════════════════════════════════════════
+_BATCH_SIZE = 500  # rows processed per DB commit in the batch tasks below
+
+
+def _iter_in_batches(db, base_stmt, id_column, batch_size: int = _BATCH_SIZE):
+    """
+    Yields successive lists of ORM rows matching `base_stmt`, in batches of
+    `batch_size`, using keyset pagination ordered by `id_column`
+    (`WHERE id_column > last_seen_id ... LIMIT batch_size`) instead of one
+    `.all()` call that loads every matching row at once.
+
+    Why: the tasks below used to load every matching row into memory in a
+    single query, then process them one at a time inside ONE long-lived
+    transaction. At a few thousand rows that's fine; at millions of rows
+    (users or files) it means unbounded memory growth and a multi-hour
+    transaction holding locks the whole time. Keyset pagination bounds
+    memory to one batch, and — because each page is selected by
+    `id > last_seen_id` rather than by re-running the same WHERE clause —
+    every row is visited exactly once regardless of whether earlier rows
+    changed state (e.g. trial_expired flipping to True) as a result of
+    being processed.
+
+    The caller is responsible for calling db.commit() after finishing work
+    on each yielded batch — this function only reads, it never commits.
+    """
+    last_id = None
+    while True:
+        stmt = base_stmt if last_id is None else base_stmt.where(id_column > last_id)
+        batch = db.scalars(stmt.order_by(id_column).limit(batch_size)).all()
+        if not batch:
+            return
+        yield batch
+        last_id = batch[-1].id
+        if len(batch) < batch_size:
+            return
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # Task 1 — Trial expiry checker  (daily 02:00 UTC)
 # Day 25 → warn, Day 28 → warn, Day 30 → expire + trash, Day 37 → final warn
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -62,65 +101,71 @@ def check_trial_expiry(self):
 
     try:
         with get_sync_db() as db:
-            free_users = db.scalars(
-                select(User).where(
-                    User.tier == UserTier.FREE,
-                    User.status == UserStatus.ACTIVE,
-                    User.trial_started_at.is_not(None),
-                )
-            ).all()
+            base_stmt = select(User).where(
+                User.tier == UserTier.FREE,
+                User.status == UserStatus.ACTIVE,
+                User.trial_started_at.is_not(None),
+            )
 
-            logger.info(f"[trial_expiry] Checking {len(free_users)} free users")
+            total_checked = 0
+            for batch in _iter_in_batches(db, base_stmt, User.id):
+                for user in batch:
+                    days = (now - user.trial_started_at.replace(tzinfo=timezone.utc)).days
+                    tokens = db.scalars(select(DeviceToken.token).where(DeviceToken.user_id == user.id)).all()
 
-            for user in free_users:
-                days = (now - user.trial_started_at.replace(tzinfo=timezone.utc)).days
-                tokens = db.scalars(select(DeviceToken.token).where(DeviceToken.user_id == user.id)).all()
+                    # Day 25 — first warning
+                    if days >= settings.FREE_TRIAL_WARN_DAY_1 and not user.notified_day25:
+                        notifications.push_trial_warning_5_days(list(tokens))
+                        user.notified_day25 = True
+                        db.add(user)
 
-                # Day 25 — first warning
-                if days >= settings.FREE_TRIAL_WARN_DAY_1 and not user.notified_day25:
-                    notifications.push_trial_warning_5_days(list(tokens))
-                    user.notified_day25 = True
-                    db.add(user)
+                    # Day 28 — second warning
+                    if days >= settings.FREE_TRIAL_WARN_DAY_2 and not user.notified_day28:
+                        notifications.push_trial_warning_2_days(list(tokens))
+                        user.notified_day28 = True
+                        db.add(user)
 
-                # Day 28 — second warning
-                if days >= settings.FREE_TRIAL_WARN_DAY_2 and not user.notified_day28:
-                    notifications.push_trial_warning_2_days(list(tokens))
-                    user.notified_day28 = True
-                    db.add(user)
+                    # Day 30 — expire trial, block uploads, move files to trash
+                    if days >= settings.FREE_TRIAL_DAYS and not user.trial_expired:
+                        user.trial_expired  = True
+                        user.notified_day30 = True
+                        db.add(user)
 
-                # Day 30 — expire trial, block uploads, move files to trash
-                if days >= settings.FREE_TRIAL_DAYS and not user.trial_expired:
-                    user.trial_expired  = True
-                    user.notified_day30 = True
-                    db.add(user)
+                        active_files = db.scalars(
+                            select(File).where(File.owner_id == user.id, File.status == FileStatus.ACTIVE)
+                        ).all()
 
-                    active_files = db.scalars(
-                        select(File).where(File.owner_id == user.id, File.status == FileStatus.ACTIVE)
-                    ).all()
+                        for f in active_files:
+                            try:
+                                trash_key        = storage.move_to_trash(user.id, f.stored_filename)
+                                f.status         = FileStatus.TRASH
+                                f.b2_key         = trash_key
+                                f.trashed_at     = now
+                                # Free user data permanently deleted on Day 38
+                                f.trash_delete_at = now + timedelta(
+                                    days=settings.FREE_TRASH_DELETE_DAY - settings.FREE_TRIAL_DAYS
+                                )
+                                db.add(f)
+                            except Exception as exc:
+                                logger.error(f"[trial_expiry] Failed trashing file {f.id}: {exc}")
 
-                    for f in active_files:
-                        try:
-                            trash_key        = storage.move_to_trash(user.id, f.stored_filename)
-                            f.status         = FileStatus.TRASH
-                            f.b2_key         = trash_key
-                            f.trashed_at     = now
-                            # Free user data permanently deleted on Day 38
-                            f.trash_delete_at = now + timedelta(
-                                days=settings.FREE_TRASH_DELETE_DAY - settings.FREE_TRIAL_DAYS
-                            )
-                            db.add(f)
-                        except Exception as exc:
-                            logger.error(f"[trial_expiry] Failed trashing file {f.id}: {exc}")
+                        notifications.push_trial_expired(list(tokens))
+                        logger.info(f"[trial_expiry] Day-30 expired user={user.id} trashed={len(active_files)} files")
 
-                    notifications.push_trial_expired(list(tokens))
-                    logger.info(f"[trial_expiry] Day-30 expired user={user.id} trashed={len(active_files)} files")
+                    # Day 37 — final deletion warning
+                    if days >= settings.FREE_TRASH_FINAL_WARN_DAY and user.trial_expired and not user.notified_day37:
+                        notifications.push_final_deletion_warning(list(tokens))
+                        user.notified_day37 = True
+                        db.add(user)
+                        logger.info(f"[trial_expiry] Day-37 final warning user={user.id}")
 
-                # Day 37 — final deletion warning
-                if days >= settings.FREE_TRASH_FINAL_WARN_DAY and user.trial_expired and not user.notified_day37:
-                    notifications.push_final_deletion_warning(list(tokens))
-                    user.notified_day37 = True
-                    db.add(user)
-                    logger.info(f"[trial_expiry] Day-37 final warning user={user.id}")
+                # Commit after each batch instead of one giant transaction —
+                # bounds how long locks are held and how much progress is
+                # lost if a later batch hits an unexpected error.
+                db.commit()
+                total_checked += len(batch)
+
+            logger.info(f"[trial_expiry] Checked {total_checked} free users")
 
     except Exception as exc:
         logger.error(f"[trial_expiry] Task failed: {exc}")
@@ -142,7 +187,7 @@ def cleanup_paid_trash(self):
 
     try:
         with get_sync_db() as db:
-            expired = db.scalars(
+            base_stmt = (
                 select(File)
                 .join(User, File.owner_id == User.id)
                 .where(
@@ -150,21 +195,26 @@ def cleanup_paid_trash(self):
                     File.trash_delete_at <= now,
                     User.tier != UserTier.FREE,
                 )
-            ).all()
+            )
 
-            logger.info(f"[paid_trash] {len(expired)} files to permanently delete")
+            total_deleted = 0
+            for batch in _iter_in_batches(db, base_stmt, File.id):
+                for f in batch:
+                    try:
+                        storage.permanent_delete(f.b2_key)
+                        db.execute(
+                            update(User).where(User.id == f.owner_id)
+                            .values(storage_used_bytes=User.storage_used_bytes - f.size_bytes)
+                        )
+                        f.status = FileStatus.DELETED
+                        db.add(f)
+                    except Exception as exc:
+                        logger.error(f"[paid_trash] Failed deleting file {f.id}: {exc}")
 
-            for f in expired:
-                try:
-                    storage.permanent_delete(f.b2_key)
-                    db.execute(
-                        update(User).where(User.id == f.owner_id)
-                        .values(storage_used_bytes=User.storage_used_bytes - f.size_bytes)
-                    )
-                    f.status = FileStatus.DELETED
-                    db.add(f)
-                except Exception as exc:
-                    logger.error(f"[paid_trash] Failed deleting file {f.id}: {exc}")
+                db.commit()
+                total_deleted += len(batch)
+
+            logger.info(f"[paid_trash] {total_deleted} files permanently deleted")
 
     except Exception as exc:
         logger.error(f"[paid_trash] Task failed: {exc}")
@@ -186,7 +236,7 @@ def cleanup_free_user_trash(self):
 
     try:
         with get_sync_db() as db:
-            expired = db.scalars(
+            base_stmt = (
                 select(File)
                 .join(User, File.owner_id == User.id)
                 .where(
@@ -195,25 +245,32 @@ def cleanup_free_user_trash(self):
                     User.tier == UserTier.FREE,
                     User.trial_expired == True,
                 )
-            ).all()
-
-            logger.info(f"[free_trash] {len(expired)} free user files to permanently delete")
+            )
 
             notified_users: set = set()
+            total_deleted = 0
 
-            for f in expired:
-                try:
-                    storage.permanent_delete(f.b2_key)
-                    db.execute(
-                        update(User).where(User.id == f.owner_id)
-                        .values(storage_used_bytes=User.storage_used_bytes - f.size_bytes)
-                    )
-                    f.status = FileStatus.DELETED
-                    db.add(f)
-                    notified_users.add(f.owner_id)
-                except Exception as exc:
-                    logger.error(f"[free_trash] Failed deleting file {f.id}: {exc}")
+            for batch in _iter_in_batches(db, base_stmt, File.id):
+                for f in batch:
+                    try:
+                        storage.permanent_delete(f.b2_key)
+                        db.execute(
+                            update(User).where(User.id == f.owner_id)
+                            .values(storage_used_bytes=User.storage_used_bytes - f.size_bytes)
+                        )
+                        f.status = FileStatus.DELETED
+                        db.add(f)
+                        notified_users.add(f.owner_id)
+                    except Exception as exc:
+                        logger.error(f"[free_trash] Failed deleting file {f.id}: {exc}")
 
+                db.commit()
+                total_deleted += len(batch)
+
+            logger.info(f"[free_trash] {total_deleted} free user files permanently deleted")
+
+            # Sent once per affected user after ALL batches are done — unchanged
+            # from before, just moved past the (now paginated) delete loop.
             for user_id in notified_users:
                 tokens = list(db.scalars(
                     select(DeviceToken.token).where(DeviceToken.user_id == user_id)
@@ -324,65 +381,68 @@ def check_subscription_expiry(self):
             #   - Have a purchase_token stored (meaning they went through
             #     the Play verification flow)
             #   - Have subscription_expires_at <= now (local cache expired)
-            expired_users = db.scalars(
-                select(User).where(
-                    User.tier      != UserTier.FREE,
-                    User.status    == UserStatus.ACTIVE,
-                    User.purchase_token.is_not(None),
-                    User.subscription_expires_at <= now,
-                )
-            ).all()
-
-            logger.info(
-                f"[sub_expiry] {len(expired_users)} paid users with "
-                f"locally-expired subscription to verify"
+            base_stmt = select(User).where(
+                User.tier      != UserTier.FREE,
+                User.status    == UserStatus.ACTIVE,
+                User.purchase_token.is_not(None),
+                User.subscription_expires_at <= now,
             )
 
-            for user in expired_users:
-                try:
-                    # Call Google Play to get the real current state
-                    info = verify_subscription(user.purchase_token, user.play_product_id)
+            total_checked = 0
+            for batch in _iter_in_batches(db, base_stmt, User.id):
+                for user in batch:
+                    try:
+                        # Call Google Play to get the real current state
+                        info = verify_subscription(user.purchase_token, user.play_product_id)
 
-                    if info.is_active:
-                        # Subscription auto-renewed — update the local cache
-                        # with the new expiry time from Play and move on.
-                        user.subscription_expires_at = info.expiry_time
-                        db.add(user)
-                        logger.info(
-                            f"[sub_expiry] Renewed: user={user.id} "
-                            f"new_expiry={info.expiry_time.isoformat()}"
+                        if info.is_active:
+                            # Subscription auto-renewed — update the local cache
+                            # with the new expiry time from Play and move on.
+                            user.subscription_expires_at = info.expiry_time
+                            db.add(user)
+                            logger.info(
+                                f"[sub_expiry] Renewed: user={user.id} "
+                                f"new_expiry={info.expiry_time.isoformat()}"
+                            )
+
+                        else:
+                            # Subscription genuinely expired or was cancelled.
+                            # Downgrade to FREE.
+                            old_tier = user.tier.value
+                            user.tier                    = UserTier.FREE
+                            user.trial_expired           = True
+                            user.purchase_token          = None
+                            user.play_product_id         = None
+                            user.subscription_expires_at = None
+                            db.add(user)
+
+                            # Send push notification
+                            tokens = db.scalars(
+                                select(DeviceToken.token).where(DeviceToken.user_id == user.id)
+                            ).all()
+                            notifications.push_subscription_expired(list(tokens))
+
+                            logger.info(
+                                f"[sub_expiry] Downgraded: user={user.id} "
+                                f"was={old_tier} play_state={info.state}"
+                            )
+
+                    except Exception as exc:
+                        # Never let one user's Play API failure block others.
+                        # Log and continue — the task will retry this user
+                        # on the next daily run.
+                        logger.error(
+                            f"[sub_expiry] Play API error for user={user.id}: {exc}"
                         )
+                        continue
 
-                    else:
-                        # Subscription genuinely expired or was cancelled.
-                        # Downgrade to FREE.
-                        old_tier = user.tier.value
-                        user.tier                    = UserTier.FREE
-                        user.trial_expired           = True
-                        user.purchase_token          = None
-                        user.play_product_id         = None
-                        user.subscription_expires_at = None
-                        db.add(user)
+                db.commit()
+                total_checked += len(batch)
 
-                        # Send push notification
-                        tokens = db.scalars(
-                            select(DeviceToken.token).where(DeviceToken.user_id == user.id)
-                        ).all()
-                        notifications.push_subscription_expired(list(tokens))
-
-                        logger.info(
-                            f"[sub_expiry] Downgraded: user={user.id} "
-                            f"was={old_tier} play_state={info.state}"
-                        )
-
-                except Exception as exc:
-                    # Never let one user's Play API failure block others.
-                    # Log and continue — the task will retry this user
-                    # on the next daily run.
-                    logger.error(
-                        f"[sub_expiry] Play API error for user={user.id}: {exc}"
-                    )
-                    continue
+            logger.info(
+                f"[sub_expiry] Verified {total_checked} paid users with "
+                f"locally-expired subscription"
+            )
 
     except Exception as exc:
         logger.error(f"[sub_expiry] Task failed: {exc}")
