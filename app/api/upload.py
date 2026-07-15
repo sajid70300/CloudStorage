@@ -185,6 +185,13 @@ async def confirm_upload(
     # break the actual upload-confirm response — same "never fail the real
     # action over a notification" pattern used elsewhere in this codebase
     # (e.g. payments.py's trashed-file restore, users.py's avatar cleanup).
+    #
+    # notifications.push_file_uploaded() makes a real, synchronous, blocking
+    # call to Firebase (firebase_admin's messaging.send_each — same shape as
+    # storage.verify_file_exists()'s boto3 HEAD call below it in this same
+    # file). Run it via asyncio.to_thread so a slow/hanging Firebase call
+    # doesn't stall the event loop for every other request on this worker —
+    # otherwise every confirm on this worker queues up behind it.
     try:
         from sqlalchemy import select as _select
         from app.models import DeviceToken
@@ -192,7 +199,9 @@ async def confirm_upload(
         tokens = list(await db.scalars(
             _select(DeviceToken.token).where(DeviceToken.user_id == current_user.id)
         ))
-        sent = notifications.push_file_uploaded(tokens, file_record.original_filename)
+        sent = await asyncio.to_thread(
+            notifications.push_file_uploaded, tokens, file_record.original_filename
+        )
         logger.info(f"[TEMP-TEST] Upload push sent={sent}/{len(tokens)} user={current_user.id}")
     except Exception as exc:
         logger.warning(f"[TEMP-TEST] Failed to send upload notification: {exc}")
