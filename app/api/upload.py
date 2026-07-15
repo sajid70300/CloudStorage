@@ -8,6 +8,7 @@ Upload flow:
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
@@ -30,6 +31,7 @@ from app.schemas import (
 from app import storage
 
 router = APIRouter(prefix="/upload", tags=["Upload"])
+logger = logging.getLogger(__name__)
 
 
 @router.post("/request", response_model=UploadPermissionResponse, status_code=201)
@@ -175,4 +177,25 @@ async def confirm_upload(
         )
 
     await db.flush()
+
+    # ── TEMP-TEST: notification smoke test — REMOVE AFTER TESTING ──────────
+    # Fires a push the moment an upload is confirmed, purely so the FCM
+    # pipeline can be verified right now instead of waiting for a scheduled
+    # Celery job. Wrapped in try/except so a notification failure can NEVER
+    # break the actual upload-confirm response — same "never fail the real
+    # action over a notification" pattern used elsewhere in this codebase
+    # (e.g. payments.py's trashed-file restore, users.py's avatar cleanup).
+    try:
+        from sqlalchemy import select as _select
+        from app.models import DeviceToken
+        from app import notifications
+        tokens = list(await db.scalars(
+            _select(DeviceToken.token).where(DeviceToken.user_id == current_user.id)
+        ))
+        sent = notifications.push_file_uploaded(tokens, file_record.original_filename)
+        logger.info(f"[TEMP-TEST] Upload push sent={sent}/{len(tokens)} user={current_user.id}")
+    except Exception as exc:
+        logger.warning(f"[TEMP-TEST] Failed to send upload notification: {exc}")
+    # ── END TEMP-TEST ────────────────────────────────────────────────────────
+
     return ConfirmUploadResponse(file_id=file_record.id)

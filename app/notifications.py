@@ -103,3 +103,18 @@ def push_subscription_expired(tokens: List[str]) -> None:
     send_push(tokens, "Subscription Expired",
               "Your paid plan has expired. Upgrade again to restore full access.",
               {"type": "subscription_expired"})
+
+
+# ── TEMP-TEST: file-upload push (verifying the FCM pipeline only) ────────────
+# Wired up from POST /upload/confirm in upload.py so notification delivery can
+# be checked immediately, instead of waiting for a scheduled Celery job
+# (trial expiry / trash cleanup / subscription expiry) to fire one naturally.
+# Unlike the push_* helpers above (which return None), this returns the
+# send_push() success count so the caller can log how many devices actually
+# received it.
+# REMOVE this function (and its call site in upload.py's confirm_upload)
+# once testing is done.
+def push_file_uploaded(tokens: List[str], filename: str) -> int:
+    return send_push(tokens, "File Uploaded",
+                     f"'{filename}' has been uploaded successfully.",
+                     {"type": "file_uploaded", "filename": filename})
