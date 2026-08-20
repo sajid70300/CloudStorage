@@ -214,6 +214,8 @@ class TestVerifyPurchaseHappyPath:
         ("plan_essential_yearly",  "essential"),
         ("plan_premium_monthly",   "premium"),
         ("plan_premium_yearly",    "premium"),
+        ("plan_1tb_monthly",       "1tb"),
+        ("plan_1tb_yearly",        "1tb"),
     ])
     async def test_all_product_ids_map_to_correct_tier(
         self, client, db_session, product_id, expected_tier

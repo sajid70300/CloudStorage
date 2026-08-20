@@ -140,11 +140,13 @@ async def test_dashboard_returns_all_required_fields(client, db_session):
         "classic_users",
         "essential_users",
         "premium_users",
+        "tb1_users",
         "total_storage_used_bytes",
         "storage_used_by_free_bytes",
         "storage_used_by_classic_bytes",
         "storage_used_by_essential_bytes",
         "storage_used_by_premium_bytes",
+        "storage_used_by_1tb_bytes",
         "total_files",
         "files_in_trash",
         "files_pending_deletion",
@@ -165,6 +167,7 @@ async def test_dashboard_user_counts_accurate(client, db_session):
     await _create_user(db_session, uid="d-clas1",  email="dc1@g.com", tier=UserTier.CLASSIC)
     await _create_user(db_session, uid="d-ess1",   email="des1@g.com", tier=UserTier.ESSENTIAL)
     await _create_user(db_session, uid="d-prem1",  email="dp1@g.com", tier=UserTier.PREMIUM)
+    await _create_user(db_session, uid="d-tb1-1",  email="dtb1@g.com", tier=UserTier.TB_1)
 
     await _create_admin(db_session, username="count_admin", password="AdminPass123!")
     token = (await client.post(ADMIN_LOGIN_URL,
@@ -180,7 +183,8 @@ async def test_dashboard_user_counts_accurate(client, db_session):
     assert body["classic_users"]      >= 1
     assert body["essential_users"]    >= 1
     assert body["premium_users"]      >= 1
-    assert body["total_registered_users"] >= 6
+    assert body["tb1_users"]          >= 1
+    assert body["total_registered_users"] >= 7
 
 
 @pytest.mark.asyncio
@@ -190,6 +194,8 @@ async def test_dashboard_storage_totals_accurate(client, db_session):
                                         tier=UserTier.CLASSIC,   storage_used_bytes=10 * ONE_GB)
     essential_user = await _create_user(db_session, uid="ds-ess",  email="dse@g.com",
                                         tier=UserTier.ESSENTIAL, storage_used_bytes=20 * ONE_GB)
+    tb1_user       = await _create_user(db_session, uid="ds-tb1",  email="dstb1@g.com",
+                                        tier=UserTier.TB_1,      storage_used_bytes=500 * ONE_GB)
 
     await _create_admin(db_session, username="storage_admin", password="AdminPass123!")
     token = (await client.post(ADMIN_LOGIN_URL,
@@ -200,7 +206,8 @@ async def test_dashboard_storage_totals_accurate(client, db_session):
 
     assert body["storage_used_by_classic_bytes"]   >= 10 * ONE_GB
     assert body["storage_used_by_essential_bytes"] >= 20 * ONE_GB
-    assert body["total_storage_used_bytes"]        >= 30 * ONE_GB
+    assert body["storage_used_by_1tb_bytes"]       >= 500 * ONE_GB
+    assert body["total_storage_used_bytes"]        >= 530 * ONE_GB
 
 
 @pytest.mark.asyncio

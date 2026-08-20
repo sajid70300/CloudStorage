@@ -55,6 +55,7 @@ async def test_profile_returns_correct_quota_per_tier(client, db_session):
         UserTier.CLASSIC:   250 * ONE_GB,
         UserTier.ESSENTIAL: 350 * ONE_GB,
         UserTier.PREMIUM:   600 * ONE_GB,
+        UserTier.TB_1:      1024 * ONE_GB,
     }
     for tier, quota in expected.items():
         user = await _create_user(db_session, tier=tier)
@@ -390,6 +391,7 @@ async def test_storage_stats_paid_user_has_no_daily_limit(client, db_session):
     ("classic",   250),
     ("essential", 350),
     ("premium",   600),
+    ("1tb",       1024),
 ])
 async def test_upgrade_applies_correct_quota(client, db_session, new_tier, expected_quota_gb):
     """Upgrading to each paid tier sets the correct storage quota."""
@@ -482,7 +484,7 @@ async def test_upgrade_requires_auth(client):
 
 @pytest.mark.asyncio
 async def test_upgrade_invalid_tier_returns_422(client, db_session):
-    """Tier must be one of classic/essential/premium exactly."""
+    """Tier must be one of classic/essential/premium/1tb exactly."""
     user = await _create_user(db_session)
     resp = await client.post("/api/v1/users/me/upgrade",
                              json={"tier": "ultra"},

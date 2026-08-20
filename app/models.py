@@ -28,6 +28,7 @@ class UserTier(str, enum.Enum):
     CLASSIC   = "classic"
     ESSENTIAL = "essential"
     PREMIUM   = "premium"
+    TB_1      = "1tb"
 
 
 class UserStatus(str, enum.Enum):

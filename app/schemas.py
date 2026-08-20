@@ -93,7 +93,7 @@ class StorageStatsResponse(BaseModel):
 
 
 class UpgradeTierRequest(BaseModel):
-    tier: str = Field(..., pattern="^(classic|essential|premium)$")
+    tier: str = Field(..., pattern="^(classic|essential|premium|1tb)$")
 
 
 # ── Profile Picture ───────────────────────────────────────────────────────────
@@ -402,12 +402,14 @@ class DashboardStatsResponse(BaseModel):
     classic_users: int
     essential_users: int
     premium_users: int
+    tb1_users: int
     # Storage
     total_storage_used_bytes: int
     storage_used_by_free_bytes: int
     storage_used_by_classic_bytes: int
     storage_used_by_essential_bytes: int
     storage_used_by_premium_bytes: int
+    storage_used_by_1tb_bytes: int
     # Files
     total_files: int
     files_in_trash: int

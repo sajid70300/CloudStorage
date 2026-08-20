@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
-_TIER_MAP = {"classic": UserTier.CLASSIC, "essential": UserTier.ESSENTIAL, "premium": UserTier.PREMIUM}
+_TIER_MAP = {"classic": UserTier.CLASSIC, "essential": UserTier.ESSENTIAL, "premium": UserTier.PREMIUM, "1tb": UserTier.TB_1}
 
 
 @router.get("/me", response_model=UserResponse)

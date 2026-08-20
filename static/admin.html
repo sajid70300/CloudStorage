@@ -501,11 +501,12 @@
       classic:   { pill: 'background:var(--blue-bg);color:var(--blue-text)',   bar: '#185FA5' },
       essential: { pill: 'background:var(--teal-bg);color:var(--teal-text)',   bar: '#0F6E56' },
       premium:   { pill: 'background:var(--purple-bg);color:var(--purple-text)', bar: '#534AB7' },
+      tb1:       { pill: 'background:var(--green-bg);color:var(--green-text)', bar: '#3B6D11' },
     }[tier] || { pill: '', bar: '#888' };
   }
 
   function quotaGB(tier) {
-    return { free: 100, classic: 250, essential: 350, premium: 600 }[tier] || 0;
+    return { free: 100, classic: 250, essential: 350, premium: 600, tb1: 1024 }[tier] || 0;
   }
 
   function quotaBytes(tier) { return quotaGB(tier) * 1024 ** 3; }
@@ -600,7 +601,7 @@
   }
 
   function renderDashboard(d) {
-    const totalPaid = (d.classic_users || 0) + (d.essential_users || 0) + (d.premium_users || 0);
+    const totalPaid = (d.classic_users || 0) + (d.essential_users || 0) + (d.premium_users || 0) + (d.tb1_users || 0);
 
     document.getElementById('users-grid').innerHTML = `
       <div class="stat-card">
@@ -633,6 +634,11 @@
         <div class="stat-value">${fmt(d.premium_users)}</div>
         <div class="stat-badge" style="background:var(--purple-bg);color:var(--purple-text)">600 GB</div>
       </div>
+      <div class="stat-card">
+        <div class="stat-label">1 TB</div>
+        <div class="stat-value">${fmt(d.tb1_users)}</div>
+        <div class="stat-badge" style="background:var(--green-bg);color:var(--green-text)">1 TB</div>
+      </div>
     `;
 
     const tiers = [
@@ -640,6 +646,7 @@
       { key: 'classic',   label: 'Classic',   used: d.storage_used_by_classic_bytes },
       { key: 'essential', label: 'Essential', used: d.storage_used_by_essential_bytes },
       { key: 'premium',   label: 'Premium',   used: d.storage_used_by_premium_bytes },
+      { key: 'tb1',       label: '1 TB',      used: d.storage_used_by_1tb_bytes },
     ];
 
     document.getElementById('storage-grid').innerHTML = tiers.map(t => {

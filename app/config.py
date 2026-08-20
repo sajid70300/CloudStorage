@@ -91,6 +91,7 @@ class Settings(BaseSettings):
     CLASSIC_STORAGE_BYTES: int   = 250 * 1024 ** 3   # 250 GB
     ESSENTIAL_STORAGE_BYTES: int = 350 * 1024 ** 3   # 350 GB
     PREMIUM_STORAGE_BYTES: int   = 600 * 1024 ** 3   # 600 GB
+    TB1_STORAGE_BYTES: int       = 1024 * 1024 ** 3  # 1024 GB (1 TiB)
 
     FREE_DAILY_UPLOAD_BYTES: int = 5 * 1024 ** 3     # 5 GB / day
     FREE_MAX_FILE_BYTES: int     = 1 * 1024 ** 3     # 1 GB / file
@@ -155,6 +156,7 @@ class Settings(BaseSettings):
             "classic":   self.CLASSIC_STORAGE_BYTES,
             "essential": self.ESSENTIAL_STORAGE_BYTES,
             "premium":   self.PREMIUM_STORAGE_BYTES,
+            "1tb":       self.TB1_STORAGE_BYTES,
         }.get(tier.lower(), self.FREE_STORAGE_BYTES)
 
 
@@ -185,4 +187,6 @@ PLAY_PRODUCT_TO_TIER: dict[str, UserTier] = {
     "plan_essential_yearly":  UserTier.ESSENTIAL,
     "plan_premium_monthly":   UserTier.PREMIUM,
     "plan_premium_yearly":    UserTier.PREMIUM,
+    "plan_1tb_monthly":       UserTier.TB_1,
+    "plan_1tb_yearly":        UserTier.TB_1,
 }
