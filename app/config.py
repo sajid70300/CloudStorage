@@ -87,13 +87,15 @@ class Settings(BaseSettings):
     RATE_LIMIT_UPLOAD_PER_MINUTE: int = 20
 
     # ── Business rules — storage quotas (bytes) ──────────────────
-    FREE_STORAGE_BYTES: int      = 100 * 1024 ** 3   # 100 GB
+    FREE_STORAGE_BYTES: int      = 25 * 1024 ** 3    # 25 GB
     CLASSIC_STORAGE_BYTES: int   = 250 * 1024 ** 3   # 250 GB
-    ESSENTIAL_STORAGE_BYTES: int = 350 * 1024 ** 3   # 350 GB
-    PREMIUM_STORAGE_BYTES: int   = 600 * 1024 ** 3   # 600 GB
+    ESSENTIAL_STORAGE_BYTES: int = 500 * 1024 ** 3   # 500 GB
+    PREMIUM_STORAGE_BYTES: int   = 1000 * 1024 ** 3  # 1000 GB
     TB1_STORAGE_BYTES: int       = 1024 * 1024 ** 3  # 1024 GB (1 TiB)
+    BASIC_STORAGE_BYTES: int     = 100 * 1024 ** 3   # 100 GB
+    WEEKLY_STORAGE_BYTES: int    = 250 * 1024 ** 3   # 250 GB
 
-    FREE_DAILY_UPLOAD_BYTES: int = 5 * 1024 ** 3     # 5 GB / day
+    FREE_DAILY_UPLOAD_BYTES: int = 1 * 1024 ** 3     # 1 GB / day
     FREE_MAX_FILE_BYTES: int     = 1 * 1024 ** 3     # 1 GB / file
 
     # ── Trial timeline (days) ────────────────────────────────────
@@ -157,6 +159,8 @@ class Settings(BaseSettings):
             "essential": self.ESSENTIAL_STORAGE_BYTES,
             "premium":   self.PREMIUM_STORAGE_BYTES,
             "1tb":       self.TB1_STORAGE_BYTES,
+            "basic":     self.BASIC_STORAGE_BYTES,
+            "weekly":    self.WEEKLY_STORAGE_BYTES,
         }.get(tier.lower(), self.FREE_STORAGE_BYTES)
 
 
@@ -189,4 +193,7 @@ PLAY_PRODUCT_TO_TIER: dict[str, UserTier] = {
     "plan_premium_yearly":    UserTier.PREMIUM,
     "plan_1tb_monthly":       UserTier.TB_1,
     "plan_1tb_yearly":        UserTier.TB_1,
+    "plan_basic_monthly":     UserTier.BASIC,
+    "plan_basic_yearly":      UserTier.BASIC,
+    "plan_weekly":            UserTier.WEEKLY,
 }

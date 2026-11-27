@@ -403,6 +403,8 @@ class DashboardStatsResponse(BaseModel):
     essential_users: int
     premium_users: int
     tb1_users: int
+    basic_users: int
+    weekly_users: int
     # Storage
     total_storage_used_bytes: int
     storage_used_by_free_bytes: int
@@ -410,6 +412,8 @@ class DashboardStatsResponse(BaseModel):
     storage_used_by_essential_bytes: int
     storage_used_by_premium_bytes: int
     storage_used_by_1tb_bytes: int
+    storage_used_by_basic_bytes: int
+    storage_used_by_weekly_bytes: int
     # Files
     total_files: int
     files_in_trash: int

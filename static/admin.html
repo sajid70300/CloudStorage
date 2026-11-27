@@ -502,11 +502,13 @@
       essential: { pill: 'background:var(--teal-bg);color:var(--teal-text)',   bar: '#0F6E56' },
       premium:   { pill: 'background:var(--purple-bg);color:var(--purple-text)', bar: '#534AB7' },
       tb1:       { pill: 'background:var(--green-bg);color:var(--green-text)', bar: '#3B6D11' },
+      basic:     { pill: 'background:var(--blue-bg);color:var(--blue-text)',   bar: '#185FA5' },
+      weekly:    { pill: 'background:var(--amber-bg);color:var(--amber-text)', bar: '#BA7517' },
     }[tier] || { pill: '', bar: '#888' };
   }
 
   function quotaGB(tier) {
-    return { free: 100, classic: 250, essential: 350, premium: 600, tb1: 1024 }[tier] || 0;
+    return { free: 25, basic: 100, classic: 250, weekly: 250, essential: 500, premium: 1000, tb1: 1024 }[tier] || 0;
   }
 
   function quotaBytes(tier) { return quotaGB(tier) * 1024 ** 3; }
@@ -601,7 +603,7 @@
   }
 
   function renderDashboard(d) {
-    const totalPaid = (d.classic_users || 0) + (d.essential_users || 0) + (d.premium_users || 0) + (d.tb1_users || 0);
+    const totalPaid = (d.basic_users || 0) + (d.weekly_users || 0) + (d.classic_users || 0) + (d.essential_users || 0) + (d.premium_users || 0) + (d.tb1_users || 0);
 
     document.getElementById('users-grid').innerHTML = `
       <div class="stat-card">
@@ -620,6 +622,16 @@
         <div class="stat-badge" style="background:var(--red-bg);color:var(--red-text)">Trial ended</div>
       </div>
       <div class="stat-card">
+        <div class="stat-label">Basic</div>
+        <div class="stat-value">${fmt(d.basic_users)}</div>
+        <div class="stat-badge" style="background:var(--blue-bg);color:var(--blue-text)">100 GB</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Weekly</div>
+        <div class="stat-value">${fmt(d.weekly_users)}</div>
+        <div class="stat-badge" style="background:var(--amber-bg);color:var(--amber-text)">250 GB</div>
+      </div>
+      <div class="stat-card">
         <div class="stat-label">Classic</div>
         <div class="stat-value">${fmt(d.classic_users)}</div>
         <div class="stat-badge" style="background:var(--blue-bg);color:var(--blue-text)">250 GB</div>
@@ -627,12 +639,12 @@
       <div class="stat-card">
         <div class="stat-label">Essential</div>
         <div class="stat-value">${fmt(d.essential_users)}</div>
-        <div class="stat-badge" style="background:var(--teal-bg);color:var(--teal-text)">350 GB</div>
+        <div class="stat-badge" style="background:var(--teal-bg);color:var(--teal-text)">500 GB</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">Premium</div>
         <div class="stat-value">${fmt(d.premium_users)}</div>
-        <div class="stat-badge" style="background:var(--purple-bg);color:var(--purple-text)">600 GB</div>
+        <div class="stat-badge" style="background:var(--purple-bg);color:var(--purple-text)">1000 GB</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">1 TB</div>
@@ -643,6 +655,8 @@
 
     const tiers = [
       { key: 'free',      label: 'Free',      used: d.storage_used_by_free_bytes },
+      { key: 'basic',     label: 'Basic',     used: d.storage_used_by_basic_bytes },
+      { key: 'weekly',    label: 'Weekly',    used: d.storage_used_by_weekly_bytes },
       { key: 'classic',   label: 'Classic',   used: d.storage_used_by_classic_bytes },
       { key: 'essential', label: 'Essential', used: d.storage_used_by_essential_bytes },
       { key: 'premium',   label: 'Premium',   used: d.storage_used_by_premium_bytes },

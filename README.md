@@ -66,10 +66,15 @@ A backend API for a cloud file storage platform — users can upload, manage, an
 
 | Tier | Details |
 |---|---|
-| `free` | Trial period (default 30 days, configurable via `FREE_TRIAL_DAYS` in `.env`) · daily upload limit · files trashed at expiry, deleted 8 days later |
-| `classic` | Paid · increased storage quota |
-| `essential` | Paid · mid-tier quota |
-| `premium` | Paid · highest quota |
+| `free` | Trial period (default 30 days, configurable via `FREE_TRIAL_DAYS` in `.env`) · 25 GB storage · 1 GB per day · 1 GB per file · files trashed at expiry, deleted 8 days later |
+| `basic` | Paid · 100 GB · Play products `plan_basic_monthly`, `plan_basic_yearly` |
+| `classic` | Paid · 250 GB · `plan_classic_monthly`, `plan_classic_yearly` |
+| `weekly` | Paid · 250 GB · billed weekly · `plan_weekly` |
+| `essential` | Paid · 500 GB · `plan_essential_monthly`, `plan_essential_yearly` |
+| `premium` | Paid · 1000 GB · `plan_premium_monthly`, `plan_premium_yearly` |
+| `1tb` | Paid · 1024 GB · `plan_1tb_monthly`, `plan_1tb_yearly` |
+
+Quotas come from `app/config.py` (each can be overridden by an env var such as `ESSENTIAL_STORAGE_BYTES`). When a paid subscription lapses — including `weekly` — the daily Celery check downgrades the user to `free` with the trial marked expired (uploads blocked) and sends a "Subscription Expired" push; files are not trashed or deleted by that step.
 
 ---
 

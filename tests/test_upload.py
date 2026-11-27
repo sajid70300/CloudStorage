@@ -7,7 +7,7 @@ Covers:
   - Happy-path: valid upload request returns presigned URL
   - Blocked extensions (all 4 categories from architecture)
   - Free user: 1 GB per-file limit
-  - Free user: 5 GB daily upload limit
+  - Free user: 1 GB daily upload limit
   - Free user: trial expired blocks upload
   - Storage quota exceeded (all tiers)
   - Confirm upload: marks file ACTIVE, updates storage counter
@@ -31,7 +31,7 @@ import pytest
 import pytest_asyncio
 
 from conftest import (
-    ONE_MB, ONE_GB, FIVE_GB,
+    ONE_MB, ONE_GB,
     _auth_headers, _create_file, _create_user,
     client, db_session,
 )
@@ -203,27 +203,28 @@ async def test_free_user_file_size_exact_limit_allowed(client, db_session):
 
 @pytest.mark.asyncio
 async def test_free_user_daily_upload_limit(client, db_session):
-    """Free user cannot exceed 5 GB total daily uploads."""
+    """Free user cannot exceed 1 GB total daily uploads."""
     user = await _create_user(
         db_session, tier=UserTier.FREE,
-        daily_upload_bytes=FIVE_GB - ONE_MB,   # almost at limit
+        daily_upload_bytes=ONE_GB - ONE_MB,    # almost at limit
     )
     resp = await client.post(UPLOAD_REQUEST_URL, json={
         "filename": "onemoreupload.jpg",
-        "file_size": 2 * ONE_MB,               # would push over 5 GB
+        "file_size": 2 * ONE_MB,               # would push over 1 GB
         "mime_type": "image/jpeg",
     }, headers=_auth_headers(user))
 
     assert resp.status_code == 429, resp.text
     assert resp.json()["error_code"] == "DAILY_UPLOAD_LIMIT_EXCEEDED"
+    assert "1 GB" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
 async def test_free_user_daily_limit_exact_boundary_allowed(client, db_session):
-    """Free user can still upload if it lands exactly on 5 GB."""
+    """Free user can still upload if it lands exactly on 1 GB."""
     user = await _create_user(
         db_session, tier=UserTier.FREE,
-        daily_upload_bytes=FIVE_GB - ONE_MB,
+        daily_upload_bytes=ONE_GB - ONE_MB,
     )
     with patch("app.storage.get_b2_client", return_value=_b2_upload_mock()):
         resp = await client.post(UPLOAD_REQUEST_URL, json={
@@ -232,6 +233,26 @@ async def test_free_user_daily_limit_exact_boundary_allowed(client, db_session):
             "mime_type": "image/jpeg",
         }, headers=_auth_headers(user))
     assert resp.status_code == 201, resp.text
+
+
+@pytest.mark.asyncio
+async def test_free_user_over_reduced_quota_cannot_upload(client, db_session):
+    """
+    A free user already above the 25 GB quota (stored before the limit was
+    lowered) is blocked from new uploads with a clean 413, not a server error.
+    """
+    user = await _create_user(
+        db_session, tier=UserTier.FREE,
+        storage_used_bytes=40 * ONE_GB,
+    )
+    resp = await client.post(UPLOAD_REQUEST_URL, json={
+        "filename": "photo.jpg",
+        "file_size": ONE_MB,
+        "mime_type": "image/jpeg",
+    }, headers=_auth_headers(user))
+
+    assert resp.status_code == 413, resp.text
+    assert resp.json()["error_code"] == "STORAGE_QUOTA_EXCEEDED"
 
 
 @pytest.mark.asyncio
@@ -256,10 +277,13 @@ async def test_free_user_trial_expired_blocks_upload(client, db_session):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tier,quota_gb", [
-    (UserTier.FREE,      100),
+    (UserTier.FREE,      25),
+    (UserTier.BASIC,     100),
     (UserTier.CLASSIC,   250),
-    (UserTier.ESSENTIAL, 350),
-    (UserTier.PREMIUM,   600),
+    (UserTier.WEEKLY,    250),
+    (UserTier.ESSENTIAL, 500),
+    (UserTier.PREMIUM,   1000),
+    (UserTier.TB_1,      1024),
 ])
 async def test_storage_quota_exceeded(client, db_session, tier, quota_gb):
     """Each tier rejects uploads that would exceed its quota."""

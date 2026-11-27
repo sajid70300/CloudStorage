@@ -67,6 +67,8 @@ async def dashboard(
             func.sum(case((User.tier == UserTier.ESSENTIAL, 1), else_=0)).label("essential"),
             func.sum(case((User.tier == UserTier.PREMIUM,   1), else_=0)).label("premium"),
             func.sum(case((User.tier == UserTier.TB_1,      1), else_=0)).label("tb1"),
+            func.sum(case((User.tier == UserTier.BASIC,     1), else_=0)).label("basic"),
+            func.sum(case((User.tier == UserTier.WEEKLY,    1), else_=0)).label("weekly"),
         ).where(User.status != UserStatus.DELETED)
     )).one()
 
@@ -79,6 +81,8 @@ async def dashboard(
             func.coalesce(func.sum(case((User.tier == UserTier.ESSENTIAL, User.storage_used_bytes), else_=0)), 0).label("essential"),
             func.coalesce(func.sum(case((User.tier == UserTier.PREMIUM,   User.storage_used_bytes), else_=0)), 0).label("premium"),
             func.coalesce(func.sum(case((User.tier == UserTier.TB_1,      User.storage_used_bytes), else_=0)), 0).label("tb1"),
+            func.coalesce(func.sum(case((User.tier == UserTier.BASIC,     User.storage_used_bytes), else_=0)), 0).label("basic"),
+            func.coalesce(func.sum(case((User.tier == UserTier.WEEKLY,    User.storage_used_bytes), else_=0)), 0).label("weekly"),
         ).where(User.status != UserStatus.DELETED)
     )).one()
 
@@ -103,12 +107,16 @@ async def dashboard(
         essential_users=u.essential or 0,
         premium_users=u.premium or 0,
         tb1_users=u.tb1 or 0,
+        basic_users=u.basic or 0,
+        weekly_users=u.weekly or 0,
         total_storage_used_bytes=s.total or 0,
         storage_used_by_free_bytes=s.free or 0,
         storage_used_by_classic_bytes=s.classic or 0,
         storage_used_by_essential_bytes=s.essential or 0,
         storage_used_by_premium_bytes=s.premium or 0,
         storage_used_by_1tb_bytes=s.tb1 or 0,
+        storage_used_by_basic_bytes=s.basic or 0,
+        storage_used_by_weekly_bytes=s.weekly or 0,
         total_files=f.total or 0,
         files_in_trash=f.in_trash or 0,
         files_pending_deletion=f.pending or 0,

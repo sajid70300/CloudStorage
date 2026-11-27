@@ -216,6 +216,9 @@ class TestVerifyPurchaseHappyPath:
         ("plan_premium_yearly",    "premium"),
         ("plan_1tb_monthly",       "1tb"),
         ("plan_1tb_yearly",        "1tb"),
+        ("plan_basic_monthly",     "basic"),
+        ("plan_basic_yearly",      "basic"),
+        ("plan_weekly",            "weekly"),
     ])
     async def test_all_product_ids_map_to_correct_tier(
         self, client, db_session, product_id, expected_tier
@@ -234,6 +237,54 @@ class TestVerifyPurchaseHappyPath:
         body = resp.json()
         assert body["tier"]            == expected_tier
         assert body["play_product_id"] == product_id
+
+    @pytest.mark.asyncio
+    async def test_new_user_buying_weekly_plan_same_day_ends_free_plan(
+        self, client, db_session
+    ):
+        """
+        A brand-new user (signed up today, still inside the free trial) who buys
+        the weekly plan immediately: the free plan is over — only the weekly plan
+        (250 GB, no daily / per-file free caps) is in effect.
+        """
+        from datetime import timedelta as _td
+        user = await _create_user(
+            db_session, tier=UserTier.FREE, trial_started_days_ago=0
+        )
+        weekly_expiry = datetime.now(timezone.utc) + _td(days=7)
+
+        with patch("app.play.verify_subscription",
+                   return_value=_play_active(expiry=weekly_expiry)):
+            resp = await client.post(
+                "/api/v1/payments/verify-purchase",
+                json={"purchase_token": FAKE_TOKEN, "play_product_id": "plan_weekly"},
+                headers=_auth_headers(user),
+            )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["tier"] == "weekly"
+
+        me = await client.get("/api/v1/users/me", headers=_auth_headers(user))
+        body = me.json()
+        assert body["tier"]                     == "weekly"
+        assert body["trial_expired"]            is False
+        assert body["trial_expires_at"]         is None      # free trial no longer applies
+        assert body["storage_quota_bytes"]      == 250 * ONE_GB
+        assert body["daily_upload_limit_bytes"] is None      # free daily cap gone
+        assert body["play_product_id"]          == "plan_weekly"
+        assert body["subscription_expires_at"]  is not None
+
+        # Free-tier per-file cap (1 GB) no longer applies: a 2 GB upload is accepted.
+        with patch("app.storage.get_b2_client") as mock_b2:
+            mock_b2.return_value.generate_presigned_url.return_value = (
+                "https://s3.backblaze.com/test-bucket/fake"
+            )
+            up = await client.post(
+                "/api/v1/upload/request",
+                json={"filename": "movie.mp4", "file_size": 2 * ONE_GB,
+                      "mime_type": "video/mp4"},
+                headers=_auth_headers(user),
+            )
+        assert up.status_code == 201, up.text
 
     @pytest.mark.asyncio
     async def test_subscription_expires_at_stored_with_full_datetime(
@@ -869,6 +920,75 @@ class TestCheckSubscriptionExpiry:
             from app.models import User
             u = db.get(User, user_id)
             assert u.tier == UserTier.FREE
+
+    # ── New tiers (basic / weekly) follow exactly the same expiry path ───────
+
+    @pytest.mark.parametrize("tier,product_id", [
+        (UserTier.BASIC,  "plan_basic_monthly"),
+        (UserTier.BASIC,  "plan_basic_yearly"),
+        (UserTier.WEEKLY, "plan_weekly"),
+    ])
+    def test_expired_new_tier_downgrades_like_every_other_plan(self, tier, product_id):
+        """
+        basic / weekly subscriptions that lapse behave identically to the older
+        plans: downgrade to FREE, trial_expired=True (uploads blocked), purchase
+        info cleared, one 'subscription expired' push — and files are NOT touched.
+        """
+        from app.models import DeviceToken, File, User
+
+        with _get_test_sync_db() as db:
+            user = _seed_paid_user(db, tier=tier, play_product_id=product_id)
+            f = _seed_file_sync(db, owner=user, status=FileStatus.ACTIVE)
+            db.add(DeviceToken(user_id=user.id, token=f"fcm-{uuid.uuid4()}", device_name="Pixel"))
+            db.flush()
+            user_id, file_id = user.id, f.id
+
+        with patch("app.database.get_sync_db", _get_test_sync_db), \
+             patch("app.play.verify_subscription", return_value=_play_expired()), \
+             patch("app.notifications.push_subscription_expired") as mock_push:
+            from celery_app import check_subscription_expiry
+            check_subscription_expiry.run()
+
+        mock_push.assert_called_once()
+        with _get_test_sync_db() as db:
+            u = db.get(User, user_id)
+            assert u.tier                    == UserTier.FREE
+            assert u.trial_expired           is True
+            assert u.purchase_token          is None
+            assert u.play_product_id         is None
+            assert u.subscription_expires_at is None
+            # Same as the older plans: expiry does not trash or delete any file.
+            assert db.get(File, file_id).status == FileStatus.ACTIVE
+
+    @pytest.mark.parametrize("tier,product_id", [
+        (UserTier.BASIC,  "plan_basic_monthly"),
+        (UserTier.WEEKLY, "plan_weekly"),
+    ])
+    def test_renewed_new_tier_keeps_tier_and_updates_expiry(self, tier, product_id):
+        """An auto-renewed basic / weekly subscription keeps its tier."""
+        from app.models import User
+        new_expiry = datetime.now(timezone.utc) + timedelta(days=7)
+
+        with _get_test_sync_db() as db:
+            user = _seed_paid_user(db, tier=tier, play_product_id=product_id)
+            user_id = user.id
+
+        with patch("app.database.get_sync_db", _get_test_sync_db), \
+             patch("app.play.verify_subscription",
+                   return_value=PlaySubscriptionInfo(
+                       is_active=True, expiry_time=new_expiry, state="ACTIVE")), \
+             patch("app.notifications.push_subscription_expired") as mock_push:
+            from celery_app import check_subscription_expiry
+            check_subscription_expiry.run()
+
+        mock_push.assert_not_called()
+        with _get_test_sync_db() as db:
+            u = db.get(User, user_id)
+            assert u.tier == tier
+            stored = u.subscription_expires_at
+            if stored.tzinfo is None:
+                stored = stored.replace(tzinfo=timezone.utc)
+            assert stored.date() == new_expiry.date()
 
     # ── Isolation: one user's failure must not affect others ─────────────────
 

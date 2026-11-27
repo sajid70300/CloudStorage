@@ -51,10 +51,12 @@ from app.models import FileStatus, UserTier
 async def test_profile_returns_correct_quota_per_tier(client, db_session):
     """Storage quota in profile must match configured tier quotas."""
     expected = {
-        UserTier.FREE:      100 * ONE_GB,
+        UserTier.FREE:      25 * ONE_GB,
+        UserTier.BASIC:     100 * ONE_GB,
         UserTier.CLASSIC:   250 * ONE_GB,
-        UserTier.ESSENTIAL: 350 * ONE_GB,
-        UserTier.PREMIUM:   600 * ONE_GB,
+        UserTier.WEEKLY:    250 * ONE_GB,
+        UserTier.ESSENTIAL: 500 * ONE_GB,
+        UserTier.PREMIUM:   1000 * ONE_GB,
         UserTier.TB_1:      1024 * ONE_GB,
     }
     for tier, quota in expected.items():
@@ -89,8 +91,8 @@ async def test_profile_requires_auth(client):
 @pytest.mark.asyncio
 async def test_storage_stats_correct_percentage(client, db_session):
     """Storage used percent must be accurate."""
-    quota = 100 * ONE_GB
-    used  = 10  * ONE_GB   # 10%
+    quota = 25 * ONE_GB
+    used  = 5  * ONE_GB    # 20%
     user  = await _create_user(db_session, tier=UserTier.FREE, storage_used_bytes=used)
 
     resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
@@ -98,7 +100,27 @@ async def test_storage_stats_correct_percentage(client, db_session):
     body = resp.json()
     assert body["storage_used_bytes"]   == used
     assert body["storage_quota_bytes"]  == quota
-    assert body["storage_used_percent"] == 10.0
+    assert body["storage_used_percent"] == 20.0
+
+
+@pytest.mark.asyncio
+async def test_storage_stats_free_user_over_quota_still_works(client, db_session):
+    """
+    Free users who stored more than the (reduced) 25 GB quota before the limit
+    was lowered must still get a normal 200 response — percent simply exceeds 100.
+    """
+    used = 40 * ONE_GB
+    user = await _create_user(db_session, tier=UserTier.FREE, storage_used_bytes=used)
+
+    resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["storage_used_bytes"]   == used
+    assert body["storage_quota_bytes"]  == 25 * ONE_GB
+    assert body["storage_used_percent"] == 160.0
+
+    profile = await client.get("/api/v1/users/me", headers=_auth_headers(user))
+    assert profile.status_code == 200, profile.text
 
 
 @pytest.mark.asyncio
@@ -370,7 +392,7 @@ async def test_storage_stats_free_user_has_daily_limit(client, db_session):
     user = await _create_user(db_session, tier=UserTier.FREE)
     resp = await client.get("/api/v1/users/me/storage", headers=_auth_headers(user))
     body = resp.json()
-    assert body["daily_upload_limit_bytes"] == 5 * ONE_GB
+    assert body["daily_upload_limit_bytes"] == ONE_GB
 
 
 @pytest.mark.asyncio
@@ -389,8 +411,8 @@ async def test_storage_stats_paid_user_has_no_daily_limit(client, db_session):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("new_tier,expected_quota_gb", [
     ("classic",   250),
-    ("essential", 350),
-    ("premium",   600),
+    ("essential", 500),
+    ("premium",   1000),
     ("1tb",       1024),
 ])
 async def test_upgrade_applies_correct_quota(client, db_session, new_tier, expected_quota_gb):

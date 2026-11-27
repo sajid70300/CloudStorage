@@ -57,7 +57,7 @@ class StorageQuotaExceededError(AppException):
 
 class DailyUploadLimitError(AppException):
     error_code = "DAILY_UPLOAD_LIMIT_EXCEEDED"
-    def __init__(self): super().__init__("Daily upload limit of 5 GB reached. Resets every 24 hours.", status.HTTP_429_TOO_MANY_REQUESTS)
+    def __init__(self): super().__init__("Daily upload limit of 1 GB reached. Resets every 24 hours.", status.HTTP_429_TOO_MANY_REQUESTS)
 
 class FileSizeLimitError(AppException):
     error_code = "FILE_SIZE_LIMIT_EXCEEDED"
