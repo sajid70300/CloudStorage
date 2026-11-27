@@ -181,6 +181,35 @@ async def health():
     }
 
 
+# ── Background-job health (for an external uptime monitor) ───────────────────
+# Returns 200 when every scheduled job is on time and every invariant is within
+# its allowance, 503 otherwise — so a free uptime monitor (UptimeRobot, Better
+# Stack, ...) pointed at this URL emails/texts you when something stops working.
+# Deliberately returns only short problem codes, never counts or user data.
+# If HEALTH_CHECK_TOKEN is set, the URL must carry ?token=<that value>.
+@app.get("/health/jobs", include_in_schema=False)
+async def health_jobs(token: str | None = None):
+    import asyncio
+    import hmac
+    from app import job_health
+
+    # compare as bytes: compare_digest raises TypeError on non-ASCII *str* input
+    if settings.HEALTH_CHECK_TOKEN and not hmac.compare_digest(
+            (token or "").encode("utf-8"), settings.HEALTH_CHECK_TOKEN.encode("utf-8")):
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+    if not settings.JOB_HEALTH_ENABLED:
+        return JSONResponse(status_code=200, content={"status": "disabled", "problems": []})
+    try:
+        snap = await asyncio.to_thread(job_health.snapshot)
+    except Exception as exc:
+        logger.error(f"[health] cannot read job health: {exc}")
+        return JSONResponse(status_code=503, content={"status": "degraded", "problems": ["health_store_unavailable"]})
+    return JSONResponse(
+        status_code=200 if snap["status"] == "ok" else 503,
+        content={"status": snap["status"], "problems": [p["code"] for p in snap["problems"]]},
+    )
+
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     import uvicorn

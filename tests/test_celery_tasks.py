@@ -57,6 +57,21 @@ def _get_test_sync_db():
         session.close()
 
 
+@pytest.fixture
+def eager():
+    """
+    The trial-expiry and free-trash jobs are a planner that QUEUES one small task
+    per user. In tests there is no broker, so run queued tasks inline and let
+    their exceptions surface. Restored afterwards so no other test is affected.
+    """
+    from celery_app import celery_app
+    old = (celery_app.conf.task_always_eager, celery_app.conf.task_eager_propagates)
+    celery_app.conf.task_always_eager = True
+    celery_app.conf.task_eager_propagates = True
+    yield
+    celery_app.conf.task_always_eager, celery_app.conf.task_eager_propagates = old
+
+
 async def _seed_sync_tables():
     """Ensure SQLite sync DB has the same tables as the async one."""
     from app.models import Base
@@ -127,26 +142,28 @@ def _seed_file(db, *, owner, status=FileStatus.ACTIVE, size_bytes=ONE_MB,
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Beat schedule — trial expiry is deliberately paused (see celery_app.py)
+# Beat schedule — exactly these jobs run on their own
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def test_beat_schedule_pauses_only_trial_expiry():
+def test_beat_schedule_contains_exactly_the_expected_jobs():
     """
-    check_trial_expiry is paused until it is fixed (it exceeds the hard time
-    limit and leaves Backblaze files moved but unrecorded). Every OTHER job
-    must stay scheduled — pausing one must never silently drop the rest.
-    When the task is repaired and re-enabled, update this test deliberately.
+    A job silently missing from the schedule is how the trial-expiry problem
+    went unnoticed, so the full list is pinned. Per-user tasks
+    (process_trial_user, delete_free_user_trash) are only ever queued by their
+    planner and must never be scheduled directly. Change this test deliberately
+    when a job is added, paused or removed.
     """
     from celery_app import celery_app
     scheduled = {e["task"] for e in celery_app.conf.beat_schedule.values()}
 
-    assert "celery_app.check_trial_expiry" not in scheduled
     assert scheduled == {
+        "celery_app.check_trial_expiry",
         "celery_app.cleanup_paid_trash",
         "celery_app.cleanup_free_user_trash",
         "celery_app.reset_daily_upload_counters",
         "celery_app.cleanup_stale_pending_uploads",
         "celery_app.check_subscription_expiry",
+        "celery_app.system_health_check",
     }
 
 
@@ -163,7 +180,7 @@ def test_trial_expiry_task_is_still_registered():
 class TestCheckTrialExpiry:
 
     @pytest.fixture(autouse=True)
-    def setup(self):
+    def setup(self, eager):
         from app.models import Base
         Base.metadata.create_all(_sync_engine, checkfirst=True)
         yield
@@ -244,7 +261,8 @@ class TestCheckTrialExpiry:
              patch("app.notifications.push_trial_warning_2_days"), \
              patch("app.notifications.push_trial_expired") as mock_expired, \
              patch("app.notifications.push_final_deletion_warning"), \
-             patch("app.storage.move_to_trash", return_value=trash_key):
+             patch("app.storage.copy_to_trash", return_value=trash_key), \
+             patch("app.storage.delete_original"):
             from celery_app import check_trial_expiry
             check_trial_expiry.run()
 
@@ -277,11 +295,19 @@ class TestCheckTrialExpiry:
         mock_exp.assert_not_called()
 
     def test_day_37_final_warning_sent(self):
-        """Day 37: final deletion warning push sent and notified_day37=True."""
+        """
+        Final deletion warning is sent once, when the user's trashed files are
+        within a day of permanent deletion (day 37 for a normal user), and
+        notified_day37 is set.
+        """
+        now = datetime.now(timezone.utc)
         with _get_test_sync_db() as db:
             user = _seed_user(db, trial_started_days_ago=37, trial_expired=True,
                               notified_day25=True, notified_day28=True, notified_day30=True,
                               notified_day37=False)
+            _seed_file(db, owner=user, status=FileStatus.TRASH,
+                       trashed_at=now - timedelta(days=7),
+                       trash_delete_at=now + timedelta(hours=12))     # deleted within a day
             user_id = user.id
 
         with patch("app.database.get_sync_db", _get_test_sync_db), \
@@ -323,7 +349,7 @@ class TestCheckTrialExpiry:
 class TestCleanupPaidTrash:
 
     @pytest.fixture(autouse=True)
-    def setup(self):
+    def setup(self, eager):
         from app.models import Base
         Base.metadata.create_all(_sync_engine, checkfirst=True)
         yield
@@ -390,7 +416,7 @@ class TestCleanupPaidTrash:
 class TestCleanupFreeUserTrash:
 
     @pytest.fixture(autouse=True)
-    def setup(self):
+    def setup(self, eager):
         from app.models import Base
         Base.metadata.create_all(_sync_engine, checkfirst=True)
         yield

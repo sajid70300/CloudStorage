@@ -47,6 +47,13 @@ os.environ.setdefault("B2_APPLICATION_KEY",    "dummy_key_secret")
 os.environ.setdefault("B2_BUCKET_NAME",        "test-bucket")
 os.environ.setdefault("B2_BUCKET_ID",          "dummy_bucket_id")
 os.environ.setdefault("B2_ENDPOINT_URL",       "https://s3.us-west-004.backblazeb2.com")
+# A developer's local .env may shorten the trial for manual testing (e.g.
+# FREE_TRIAL_DAYS=1). Tests assume the real 30-day timeline, so pin it here —
+# real environment variables take priority over .env in pydantic-settings.
+os.environ.setdefault("FREE_TRIAL_DAYS", "30")
+# Tests never talk to Redis: heartbeat recording is switched off unless a test
+# injects an in-memory store (see tests/test_job_health.py).
+os.environ.setdefault("JOB_HEALTH_ENABLED", "false")
 
 # ── 3. App imports (after env vars) ──────────────────────────────────────────
 from main import app

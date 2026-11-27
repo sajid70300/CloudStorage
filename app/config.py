@@ -82,6 +82,12 @@ class Settings(BaseSettings):
     # ── Sentry ───────────────────────────────────────────────────
     SENTRY_DSN: Optional[str] = None
 
+    # ── Background-job health / alerts (see app/job_health.py) ───
+    # JOB_HEALTH_ENABLED: record task heartbeats in Redis. Tests turn it off.
+    # HEALTH_CHECK_TOKEN: if set, GET /health/jobs requires ?token=<value>.
+    JOB_HEALTH_ENABLED: bool = True
+    HEALTH_CHECK_TOKEN: Optional[str] = None
+
     # ── Rate Limiting ────────────────────────────────────────────
     RATE_LIMIT_PER_MINUTE: int = 60
     RATE_LIMIT_UPLOAD_PER_MINUTE: int = 20

@@ -64,6 +64,7 @@ from conftest import (
 )
 from app.models import FileStatus, UserStatus, UserTier
 from app.play import PlaySubscriptionInfo
+from test_celery_tasks import eager   # check_subscription_expiry is a planner; run its queued tasks inline
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -749,7 +750,7 @@ class TestUserResponseSubscriptionFields:
 class TestCheckSubscriptionExpiry:
 
     @pytest.fixture(autouse=True)
-    def setup(self):
+    def setup(self, eager):
         """Fresh SQLite tables before every test, dropped after."""
         from app.models import Base
         Base.metadata.create_all(_sync_engine, checkfirst=True)
@@ -1021,6 +1022,12 @@ class TestCheckSubscriptionExpiry:
             return PlaySubscriptionInfo(
                 is_active=True, expiry_time=new_expiry, state="ACTIVE"
             )
+
+        # In production each user is its own task, so one task failing cannot touch
+        # another. Eager mode runs them inline, so let a failed task be recorded
+        # instead of re-raised into the planner (which is what a real worker does).
+        from celery_app import celery_app as _app
+        _app.conf.task_eager_propagates = False
 
         with patch("app.database.get_sync_db", _get_test_sync_db), \
              patch("app.play.verify_subscription", side_effect=play_side_effect):

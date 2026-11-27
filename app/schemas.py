@@ -394,6 +394,34 @@ class AdminTokenResponse(BaseModel):
     expires_in: int
 
 
+class JobHealthItem(BaseModel):
+    name: str
+    state: str                                 # ok | stale | failing | unknown
+    max_age_hours: float
+    age_hours: Optional[float] = None
+    last_success: Optional[str] = None
+    last_failure: Optional[str] = None
+    last_failure_detail: Optional[str] = None
+
+
+class InvariantItem(BaseModel):
+    name: str
+    description: str
+    count: int
+    limit: int
+    capped: bool
+    ok: bool
+
+
+class SystemHealthResponse(BaseModel):
+    status: str                                # ok | degraded
+    checked_at: str
+    problems: List[str]
+    jobs: List[JobHealthItem]
+    invariants: List[InvariantItem]
+    invariants_computed_at: Optional[str] = None
+
+
 class DashboardStatsResponse(BaseModel):
     # Users
     total_registered_users: int

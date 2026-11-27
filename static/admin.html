@@ -468,6 +468,12 @@
       <div class="stat-card"><div class="stat-label">Blocked uploads</div><div class="stat-value skeleton" style="height:26px;width:40px;">&nbsp;</div></div>
     </div>
 
+    <!-- System health -->
+    <div class="section-title">System health</div>
+    <div class="stat-grid" id="health-grid">
+      <div class="stat-card"><div class="stat-label">Background jobs</div><div class="stat-value skeleton" style="height:26px;width:60px;">&nbsp;</div></div>
+    </div>
+
     <div class="generated-at" id="generated-at"></div>
 
   </div>
@@ -592,6 +598,7 @@
 
       const d = await res.json();
       renderDashboard(d);
+      loadHealth();   // separate request: a problem here never affects the rest of the page
 
       dot.className = 'status-dot';
       statusText.textContent = 'Connected — data live';
@@ -600,6 +607,67 @@
       dot.className = 'status-dot error';
       statusText.textContent = 'Could not reach server: ' + e.message;
     }
+  }
+
+  // ── System health (background jobs) ─────────────────────────────────────────
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
+      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function ageText(h) {
+    if (h == null) return 'no data yet';
+    if (h < 1) return Math.round(h * 60) + ' min ago';
+    if (h < 48) return h.toFixed(1) + ' h ago';
+    return Math.round(h / 24) + ' days ago';
+  }
+
+  async function loadHealth() {
+    const box = document.getElementById('health-grid');
+    try {
+      const res = await fetch(API + '/api/v1/admin/system-health', {
+        headers: { 'Authorization': 'Bearer ' + token },
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      renderHealth(await res.json());
+    } catch (e) {
+      box.innerHTML = '<div class="stat-card"><div class="stat-label">System health</div>' +
+        '<div class="stat-sub">Unavailable (' + esc(e.message) + ')</div></div>';
+    }
+  }
+
+  function renderHealth(h) {
+    const good = h.status === 'ok';
+    const badge = (isGood, text) =>
+      `<div class="stat-badge" style="background:var(--${isGood ? 'green' : 'red'}-bg);color:var(--${isGood ? 'green' : 'red'}-text)">${esc(text)}</div>`;
+
+    let html = `
+      <div class="stat-card" style="grid-column: 1 / -1;">
+        <div class="stat-label">Overall</div>
+        <div class="stat-value">${good ? 'All systems OK' : 'Needs attention'}</div>
+        ${good ? '' : '<div class="stat-sub">' + h.problems.map(esc).join('<br>') + '</div>'}
+      </div>`;
+
+    h.jobs.forEach(j => {
+      const jobOk = j.state === 'ok';
+      html += `
+        <div class="stat-card">
+          <div class="stat-label">${esc(j.name.replace('celery_app.', ''))}</div>
+          <div class="stat-sub">last success ${esc(ageText(j.age_hours))}</div>
+          ${badge(jobOk, j.state)}
+        </div>`;
+    });
+
+    h.invariants.forEach(i => {
+      html += `
+        <div class="stat-card">
+          <div class="stat-label">${esc(i.description)}</div>
+          <div class="stat-value">${fmt(i.count)}${i.capped ? '+' : ''}</div>
+          ${badge(i.ok, i.ok ? 'OK' : 'allowed ' + i.limit)}
+        </div>`;
+    });
+
+    document.getElementById('health-grid').innerHTML = html;
   }
 
   function renderDashboard(d) {

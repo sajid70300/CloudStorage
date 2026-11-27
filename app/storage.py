@@ -186,6 +186,36 @@ def move_to_trash(user_id: uuid.UUID, stored_filename: str) -> str:
         raise StorageServiceError("Failed to move file to trash.") from exc
 
 
+# ── Two-phase move to trash (used by the trial-expiry job) ───────────────────
+# move_to_trash() above copies AND deletes in one call. If the caller is killed
+# after it returns but before the database row is updated, the object sits in
+# trash/ while the DB still points at originals/ — the file cannot be opened.
+# The trial-expiry job therefore does the move in two separate steps:
+#   1. copy_to_trash()   — original stays in place, so the DB is still correct
+#   2. (caller updates + commits the DB row to point at the trash key)
+#   3. delete_original() — only now remove the original
+# A crash between any two steps leaves at worst a harmless duplicate object,
+# never a DB row pointing at a missing file.
+def copy_to_trash(user_id: uuid.UUID, stored_filename: str) -> str:
+    src  = build_originals_key(user_id, stored_filename)
+    dest = build_trash_key(user_id, stored_filename)
+    try:
+        get_b2_client().copy_object(
+            Bucket=settings.B2_BUCKET_NAME,
+            CopySource={"Bucket": settings.B2_BUCKET_NAME, "Key": src}, Key=dest)
+        return dest
+    except ClientError as exc:
+        raise StorageServiceError("Failed to copy file to trash.") from exc
+
+
+def delete_original(user_id: uuid.UUID, stored_filename: str) -> None:
+    src = build_originals_key(user_id, stored_filename)
+    try:
+        get_b2_client().delete_object(Bucket=settings.B2_BUCKET_NAME, Key=src)
+    except ClientError as exc:
+        raise StorageServiceError("Failed to delete original after trashing.") from exc
+
+
 # ── Restore from trash (copy + delete) ───────────────────────────────────────
 def restore_from_trash(user_id: uuid.UUID, stored_filename: str) -> str:
     src  = build_trash_key(user_id, stored_filename)

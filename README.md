@@ -157,11 +157,46 @@ Same direct-to-B2 pattern as regular file uploads — the image is never proxied
 
 | Task | Schedule |
 |---|---|
-| Trial expiry checker (Day 25/28/30/37 notifications) | Daily 02:00 UTC |
+| Trial expiry (warnings at Day 25/28, expire at Day 30, final warning a day before deletion) | Daily 02:00 UTC |
 | Cleanup paid users' trash (after 7 days) | Daily 03:00 UTC |
 | Cleanup free users' data (Day 38) | Daily 04:00 UTC |
 | Reset daily upload counters | Daily 00:01 UTC |
-| Remove stale pending uploads | Every 30 min |
+| Subscription expiry check (asks Google Play, downgrades lapsed users) | Daily 01:00 UTC |
+| Remove stale pending uploads | Every hour at :30 |
+| System health check (heartbeat + invariant counts) | Every 10 min |
+
+**Design rule — every job that touches many users or files** is a cheap *planner* that queues one
+small task per user (`process_trial_user`, `process_subscription_user`, `delete_paid_user_trash`,
+`delete_free_user_trash`). Each per-user task commits after every unit of work and stops after a time
+budget, continuing in a fresh task, so no job depends on finishing a whole table inside Celery's
+300 s time limit. Never write a job that loops over all users/files in one task.
+
+Safety properties worth keeping: files are moved to trash in two steps (copy → save the DB row →
+delete the original) so a crash can never leave a DB row pointing at a missing file; a push
+notification flag is saved *before* the push is sent (no duplicates); a Google Play error never
+downgrades a subscriber; past subscribers (`upgraded_at` set) are never touched by the trial job.
+
+---
+
+## Monitoring & alerts
+
+A broken background job must never go unnoticed again. Two independent signals (`app/job_health.py`):
+
+1. **Heartbeats** — every task records success/failure in Redis. A scheduled job that has not
+   succeeded within its allowance (or whose latest run failed) is reported.
+2. **Invariants** — every 10 minutes the system counts things that must never pile up (free users
+   past their trial still active, subscriptions long past expiry, files overdue for deletion, …),
+   whatever the cause.
+
+Where to see it:
+
+| | |
+|---|---|
+| `GET /health/jobs` | `200` when healthy, `503` with short problem codes otherwise. Point a free uptime monitor (UptimeRobot, Better Stack, …) at it to get email/SMS alerts. Set `HEALTH_CHECK_TOKEN` to require `?token=…`. |
+| Admin dashboard → **System health** | Per-job status, last success, and every invariant count. |
+| Sentry (optional) | Set `SENTRY_DSN`; the Celery worker then reports failing tasks and `[health] INVARIANT VIOLATED` log lines. |
+
+Settings: `JOB_HEALTH_ENABLED` (default `true`), `HEALTH_CHECK_TOKEN` (default unset), `SENTRY_DSN` (default unset).
 
 ---
 

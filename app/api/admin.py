@@ -6,6 +6,7 @@ Completely separate auth from regular users (different secret key).
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
@@ -20,7 +21,10 @@ from app.config import settings
 from app.database import get_db
 from app.exceptions import AdminAccessDeniedError, InvalidCredentialsError
 from app.models import Admin, File, FileStatus, PlatformStats, User, UserStatus, UserTier
-from app.schemas import AdminLoginRequest, AdminTokenResponse, DashboardStatsResponse
+from app import job_health
+from app.schemas import (
+    AdminLoginRequest, AdminTokenResponse, DashboardStatsResponse, SystemHealthResponse,
+)
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
 
@@ -41,6 +45,27 @@ async def admin_login(data: AdminLoginRequest, db: AsyncSession = Depends(get_db
         access_token=create_admin_token(admin.username),
         expires_in=settings.ADMIN_TOKEN_EXPIRE_MINUTES * 60,
     )
+
+
+@router.get("/system-health", response_model=SystemHealthResponse)
+async def system_health(_: dict = Depends(get_current_admin)):
+    """
+    Detailed background-job health for the admin dashboard: when each scheduled
+    job last succeeded, whether the latest run failed, and the invariant counts
+    (e.g. users past their trial still marked active). See app/job_health.py.
+    """
+    now = datetime.now(timezone.utc)
+    try:
+        snap = await asyncio.to_thread(job_health.snapshot, now)
+    except Exception as exc:
+        return SystemHealthResponse(
+            status="degraded", checked_at=now.isoformat(), jobs=[], invariants=[],
+            problems=[f"Health store (Redis) unavailable: {type(exc).__name__}"])
+    return SystemHealthResponse(
+        status=snap["status"], checked_at=snap["checked_at"],
+        problems=[p["message"] for p in snap["problems"]],
+        jobs=snap["jobs"], invariants=snap["invariants"],
+        invariants_computed_at=snap["invariants_computed_at"])
 
 
 @router.get("/dashboard", response_model=DashboardStatsResponse)
