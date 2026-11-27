@@ -37,7 +37,17 @@ celery_app.conf.update(
     task_soft_time_limit=240,
     result_expires=86400,
     beat_schedule={
-        "check-trial-expiry":           {"task": "celery_app.check_trial_expiry",           "schedule": crontab(hour=2,  minute=0)},
+        # ── TEMPORARILY PAUSED (2026-11-27) ─────────────────────────────────────
+        # check_trial_expiry is NOT scheduled until it is fixed. With >1,000
+        # users the task exceeds the 300 s hard time limit and is killed before
+        # its first commit (it only commits after each 500-user batch), so it
+        # never saves progress — but the Backblaze file moves and push
+        # notifications it already made are not rolled back (3,877 files were
+        # found orphaned in B2 trash/ while the DB showed none in trash).
+        # Re-enable ONLY after the task commits per user / bounds its work,
+        # and after the orphaned files have been repaired. The task itself is
+        # still registered, so it can be run by hand if ever needed.
+        # "check-trial-expiry":           {"task": "celery_app.check_trial_expiry",           "schedule": crontab(hour=2,  minute=0)},
         "cleanup-paid-trash":           {"task": "celery_app.cleanup_paid_trash",           "schedule": crontab(hour=3,  minute=0)},
         "cleanup-free-user-trash":      {"task": "celery_app.cleanup_free_user_trash",      "schedule": crontab(hour=4,  minute=0)},
         "reset-daily-upload-counters":  {"task": "celery_app.reset_daily_upload_counters",  "schedule": crontab(hour=0,  minute=1)},

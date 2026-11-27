@@ -127,6 +127,36 @@ def _seed_file(db, *, owner, status=FileStatus.ACTIVE, size_bytes=ONE_MB,
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# Beat schedule — trial expiry is deliberately paused (see celery_app.py)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def test_beat_schedule_pauses_only_trial_expiry():
+    """
+    check_trial_expiry is paused until it is fixed (it exceeds the hard time
+    limit and leaves Backblaze files moved but unrecorded). Every OTHER job
+    must stay scheduled — pausing one must never silently drop the rest.
+    When the task is repaired and re-enabled, update this test deliberately.
+    """
+    from celery_app import celery_app
+    scheduled = {e["task"] for e in celery_app.conf.beat_schedule.values()}
+
+    assert "celery_app.check_trial_expiry" not in scheduled
+    assert scheduled == {
+        "celery_app.cleanup_paid_trash",
+        "celery_app.cleanup_free_user_trash",
+        "celery_app.reset_daily_upload_counters",
+        "celery_app.cleanup_stale_pending_uploads",
+        "celery_app.check_subscription_expiry",
+    }
+
+
+def test_trial_expiry_task_is_still_registered():
+    """The task itself is kept (only its schedule is removed) so it can be run by hand."""
+    from celery_app import celery_app
+    assert "celery_app.check_trial_expiry" in celery_app.tasks
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # Task 1 — check_trial_expiry
 # ═══════════════════════════════════════════════════════════════════════════════
 
