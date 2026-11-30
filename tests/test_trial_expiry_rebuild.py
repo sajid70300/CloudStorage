@@ -293,6 +293,30 @@ class TestTimeBudgetAndUpgrade:
 
 
 class TestFinalWarning:
+    def test_a_file_the_user_deleted_earlier_does_not_trigger_the_warning_early(self):
+        """
+        A free user deleted a file themselves a few days before expiry (7-day trash),
+        so it is due much sooner than the files the expiry job trashes (8 days).
+        'Your files will be deleted tomorrow' must wait for the BULK, not fire on the
+        same night as 'Trial Expired'.
+        """
+        from celery_app import check_trial_expiry
+        now = NOW()
+        with _get_test_sync_db() as db:
+            user = _seed_user(db, trial_started_days_ago=60, trial_expired=True,
+                              notified_day25=True, notified_day28=True, notified_day30=True)
+            _seed_file(db, owner=user, status=FileStatus.TRASH, trashed_at=now - timedelta(days=6),
+                       trash_delete_at=now + timedelta(hours=10))       # their own, due tomorrow
+            _seed_file(db, owner=user, status=FileStatus.TRASH, trashed_at=now,
+                       trash_delete_at=now + timedelta(days=8))          # expiry trash, due in 8 days
+            uid = user.id
+
+        with env() as m:
+            check_trial_expiry.run()
+
+        m.final.assert_not_called()
+        assert _user(uid).notified_day37 is False
+
     def test_sent_once_a_day_before_deletion_not_earlier(self):
         from celery_app import check_trial_expiry
         now = NOW()
@@ -406,22 +430,78 @@ def _expired_user_with_due_trash(db, n_files=3, size=ONE_MB):
     return user, files
 
 
+def _normal_free_user_with_due_trash(db, n_files=2, size=ONE_MB):
+    """A free user whose trial is still running and who deleted files themselves
+    (7-day trash) — NOT the trial-expiry trash."""
+    now = NOW()
+    user = _seed_user(db, trial_started_days_ago=10, storage_used_bytes=n_files * size)
+    files = [_seed_file(db, owner=user, status=FileStatus.TRASH, size_bytes=size,
+                        trashed_at=now - timedelta(days=8), trash_delete_at=now - timedelta(hours=1))
+             for _ in range(n_files)]
+    return user, files
+
+
 class TestFreeTrashDeletion:
-    def test_planner_picks_only_expired_free_users_with_due_files(self):
+    def test_planner_picks_free_users_with_due_files_whether_or_not_trial_expired(self):
         from celery_app import cleanup_free_user_trash
         now = NOW()
         with _get_test_sync_db() as db:
-            due, _ = _expired_user_with_due_trash(db, 1)
+            expired, _ = _expired_user_with_due_trash(db, 1)
+            normal, _ = _normal_free_user_with_due_trash(db, 1)
             not_due = _seed_user(db, trial_started_days_ago=60, trial_expired=True)
             _seed_file(db, owner=not_due, status=FileStatus.TRASH, trash_delete_at=now + timedelta(days=3))
+            not_due2 = _seed_user(db, trial_started_days_ago=5)
+            _seed_file(db, owner=not_due2, status=FileStatus.TRASH, trash_delete_at=now + timedelta(days=3))
             paid = _seed_user(db, tier=UserTier.CLASSIC, trial_expired=True)
             _seed_file(db, owner=paid, status=FileStatus.TRASH, trash_delete_at=now - timedelta(days=1))
-            due_id = due.id
+            wanted = {str(expired.id), str(normal.id)}
 
         with env(), patch("celery_app.delete_free_user_trash.delay") as delay:
             cleanup_free_user_trash.run()
 
-        assert [c.args[0] for c in delay.call_args_list] == [str(due_id)]
+        assert {c.args[0] for c in delay.call_args_list} == wanted
+
+    def test_a_normal_free_users_deleted_files_are_removed_after_7_days_without_the_trial_message(self):
+        """
+        A free user who deleted files themselves (trial still running) has them
+        permanently removed when due, and is NOT sent 'your free trial data has been
+        permanently deleted' — that message is only true for the trial-expiry trash.
+        """
+        from celery_app import cleanup_free_user_trash
+        with _get_test_sync_db() as db:
+            user, files = _normal_free_user_with_due_trash(db, 2)
+            uid = user.id
+
+        with env() as m:
+            cleanup_free_user_trash.run()
+
+        assert _statuses(uid) == [FileStatus.DELETED] * 2
+        assert _user(uid).storage_used_bytes == 0           # quota freed only now
+        assert m.perm_delete.call_count == 2
+        m.deleted.assert_not_called()                       # no misleading trial message
+
+    def test_expired_trial_users_are_still_told_once(self):
+        from celery_app import cleanup_free_user_trash
+        with _get_test_sync_db() as db:
+            user, _ = _expired_user_with_due_trash(db, 2)
+
+        with env() as m:
+            cleanup_free_user_trash.run()
+        assert m.deleted.call_count == 1
+
+    def test_files_not_yet_due_are_kept_for_a_normal_free_user(self):
+        from celery_app import cleanup_free_user_trash
+        now = NOW()
+        with _get_test_sync_db() as db:
+            user = _seed_user(db, trial_started_days_ago=5)
+            _seed_file(db, owner=user, status=FileStatus.TRASH, trashed_at=now,
+                       trash_delete_at=now + timedelta(days=3))
+            uid = user.id
+
+        with env() as m:
+            cleanup_free_user_trash.run()
+        m.perm_delete.assert_not_called()
+        assert _statuses(uid) == [FileStatus.TRASH]
 
     def test_deletes_everything_due_updates_storage_and_notifies_once(self):
         from celery_app import cleanup_free_user_trash

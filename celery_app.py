@@ -355,7 +355,10 @@ def _process_trial_user(user_id, *, now=None, budget_s: float = _USER_TASK_BUDGE
             if result["state"] == "done" and not user.notified_day37:
                 from sqlalchemy import func
                 from app.models import File, FileStatus
-                earliest = db.scalar(select(func.min(File.trash_delete_at)).where(
+                # MAX, not MIN: a free user may also have a file they deleted themselves
+                # a few days before expiry (7-day trash), due much sooner than the rest.
+                # Warning "your files will be deleted tomorrow" must wait for the bulk.
+                earliest = db.scalar(select(func.max(File.trash_delete_at)).where(
                     File.owner_id == user.id, File.status == FileStatus.TRASH))
                 if earliest is not None and now >= _aware(earliest) - timedelta(days=1):
                     user.notified_day37 = True
@@ -482,7 +485,10 @@ def _delete_paid_user_trash(user_id, *, now=None, budget_s: float = _USER_TASK_B
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Task 3 — Free user trash cleanup  (daily 04:00 UTC)
-# Permanently delete expired free users' trashed files once they are due.
+# Permanently delete FREE users' trashed files once they are due. That covers
+#   • files a free user deleted themselves (7-day trash), and
+#   • the files the trial-expiry job moved to trash (Day 38).
+# Only the second group (trial_expired) is sent the "trial data deleted" push.
 #
 # Same design as Task 1: a cheap planner queues one small task per user, and
 # each per-user task commits after EVERY file and stops after a time budget
@@ -496,7 +502,7 @@ def _free_trash_candidate_stmt(now):
 
     due = exists().where(File.owner_id == User.id, File.status == FileStatus.TRASH,
                          File.trash_delete_at <= now)
-    return select(User.id).where(User.tier == UserTier.FREE, User.trial_expired == True, due)   # noqa: E712
+    return select(User.id).where(User.tier == UserTier.FREE, due)
 
 
 @celery_app.task(name="celery_app.cleanup_free_user_trash", bind=True, max_retries=3)
@@ -546,7 +552,8 @@ def _delete_user_trash(user_id, *, free: bool, now=None, budget_s: float = _USER
                        continue_cb=None, tag: str = "trash") -> dict:
     """
     Permanently delete one user's trashed files that are due. Shared by the free
-    (Day 38) and paid (7-day) cleanups. One file = one commit; a Backblaze delete
+    (own 7-day trash + Day-38 expiry trash) and paid (7-day) cleanups.
+    One file = one commit; a Backblaze delete
     is idempotent, so if a task dies between the delete and the commit the next
     run just repeats that single file. Stops after `budget_s` and continues in a
     fresh task. Free users are told once, after their whole backlog is done.
@@ -564,7 +571,7 @@ def _delete_user_trash(user_id, *, free: bool, now=None, budget_s: float = _USER
         user = db.get(User, user_id)
         if user is None:
             return {"skipped": True}
-        if free and (user.tier != UserTier.FREE or not user.trial_expired):
+        if free and user.tier != UserTier.FREE:
             return {"skipped": True}
         if not free and user.tier == UserTier.FREE:
             return {"skipped": True}
@@ -596,8 +603,10 @@ def _delete_user_trash(user_id, *, free: bool, now=None, budget_s: float = _USER
                 db.commit()                                # one file = one commit
                 deleted += 1
 
-        # free users are told once, after their whole backlog is done
-        if free and state == "done" and deleted:
+        # Expired-trial users are told once, after their whole backlog is done. A free
+        # user who simply deleted a file themselves is NOT sent "your trial data has
+        # been deleted" — that message is only true for the trial-expiry trash.
+        if free and user.trial_expired and state == "done" and deleted:
             tokens = list(db.scalars(select(DeviceToken.token).where(DeviceToken.user_id == user_id)))
             try:
                 notifications.push_files_permanently_deleted(tokens)

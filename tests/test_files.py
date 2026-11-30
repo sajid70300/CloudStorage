@@ -13,23 +13,25 @@ Covers:
   - List files pagination
   - List files: stream_url present and populated for active files
   - Trash list: stream_url present and populated for trashed files too
-  - Trash list hidden from free users
+  - Trash list: free users with a running trial see their own trash; a free user
+    whose trial has EXPIRED always gets an empty list
   - Trash list: category_counts breakdown (images/videos/audio/documents/other)
     is always present, correctly tallied with BOTH counts and byte-size totals,
     excludes ACTIVE files, isolated per user, and unaffected by the ?category=
     filter on files/total
   - Stream URL generation (with CDN domain rewrite)
   - Stream URL: wrong owner rejected
-  - Delete: free user = permanent delete (calls B2 delete)
+  - Delete: free user = moves to /trash/ for 7 days (no longer permanent), keeps
+    counting toward storage until permanently deleted
   - Delete: paid user = moves to /trash/, sets trash_delete_at
   - Delete: already-trashed file returns 409
-  - Delete: decrements storage_used_bytes for free permanent delete
   - Restore: paid user can restore from trash
-  - Restore: free user cannot restore (404)
+  - Restore: free user (trial running) can restore; trial-expired free user cannot (404)
   - Restore: file must be in trash to restore
   - Permanent delete: paid user can permanently delete a trashed file (calls B2 delete)
   - Permanent delete: decrements storage_used_bytes
-  - Permanent delete: free user cannot use it (404)
+  - Permanent delete: free user (trial running) can, and frees quota at once;
+    trial-expired free user cannot (404)
   - Permanent delete: file must be in trash first (404 for active files)
   - Permanent delete: nonexistent file returns 404
   - Permanent delete: wrong owner returns 403
@@ -366,9 +368,10 @@ async def test_trash_list_signing_failure_returns_null_stream_url(client, db_ses
 
 
 @pytest.mark.asyncio
-async def test_trash_list_always_empty_for_free_user(client, db_session):
-    """Free users always get an empty trash list (architecture requirement),
-    including a fully-zeroed category_counts breakdown."""
+async def test_trash_list_always_empty_for_trial_expired_free_user(client, db_session):
+    """A free user whose trial has EXPIRED gets an empty trash list (their files
+    are only recoverable by upgrading), including a fully-zeroed category_counts
+    breakdown. A free user with a running trial sees their own trash instead."""
     user = await _create_user(db_session, tier=UserTier.FREE, trial_expired=True)
     now  = datetime.now(timezone.utc)
     await _create_file(
@@ -602,8 +605,13 @@ async def test_stream_url_nonexistent_file_returns_404(client, db_session):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @pytest.mark.asyncio
-async def test_free_user_delete_is_permanent(client, db_session):
-    """Free user delete immediately removes file from B2 and marks DELETED in DB."""
+async def test_free_user_delete_moves_to_trash_for_7_days(client, db_session):
+    """
+    Free users no longer lose a file instantly: it moves to /trash/ and is
+    deleted automatically after FREE_TRASH_RETENTION_DAYS (7).
+    """
+    from datetime import timedelta
+    from app.config import settings
     from app.database import AsyncSessionLocal
     from app.models import File
 
@@ -611,28 +619,36 @@ async def test_free_user_delete_is_permanent(client, db_session):
     file = await _create_file(db_session, owner=user, size_bytes=ONE_MB)
 
     mock_b2 = MagicMock()
-    mock_b2.delete_object.return_value = {}
-
+    before = datetime.now(timezone.utc)
     with patch("app.storage.get_b2_client", return_value=mock_b2):
-        resp = await client.delete(f"/api/v1/files/{file.id}",
-                                   headers=_auth_headers(user))
+        resp = await client.delete(f"/api/v1/files/{file.id}", headers=_auth_headers(user))
 
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["status"] == "deleted"
+    assert body["status"] == "trashed"
+    assert "7 days" in body["message"]
 
-    # B2 delete must have been called
-    mock_b2.delete_object.assert_called_once()
+    # moved (copy then delete of the ORIGINAL key), not permanently removed
+    mock_b2.copy_object.assert_called_once()
+    assert mock_b2.copy_object.call_args.kwargs["Key"].startswith("trash/")
+    deleted_key = mock_b2.delete_object.call_args.kwargs["Key"]
+    assert deleted_key.startswith("originals/")
 
-    # DB record should be DELETED
     async with AsyncSessionLocal() as s:
         f = await s.get(File, file.id)
-        assert f.status == FileStatus.DELETED
+        assert f.status == FileStatus.TRASH
+        assert f.b2_key.startswith("trash/")
+        due = f.trash_delete_at if f.trash_delete_at.tzinfo else f.trash_delete_at.replace(tzinfo=timezone.utc)
+        assert abs((due - (before + timedelta(days=settings.FREE_TRASH_RETENTION_DAYS))).total_seconds()) < 60
 
 
 @pytest.mark.asyncio
-async def test_free_user_delete_decrements_storage(client, db_session):
-    """Permanent delete must decrement user's storage_used_bytes."""
+async def test_free_user_trashed_file_still_counts_toward_storage(client, db_session):
+    """
+    A trashed file keeps counting toward the 25 GB until it is permanently deleted
+    (same as paid users) — so delete-and-reupload cannot be used to hold more than
+    the quota in Backblaze.
+    """
     from app.database import AsyncSessionLocal
     from app.models import User
 
@@ -643,8 +659,51 @@ async def test_free_user_delete_decrements_storage(client, db_session):
         await client.delete(f"/api/v1/files/{file.id}", headers=_auth_headers(user))
 
     async with AsyncSessionLocal() as s:
-        u = await s.get(User, user.id)
-        assert u.storage_used_bytes == 0
+        assert (await s.get(User, user.id)).storage_used_bytes == ONE_MB       # unchanged
+
+
+@pytest.mark.asyncio
+async def test_free_user_sees_their_trash_and_it_leaves_the_active_list(client, db_session):
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    keep = await _create_file(db_session, owner=user)
+    gone = await _create_file(db_session, owner=user)
+
+    with patch("app.storage.get_b2_client", return_value=_b2_stream_mock()):
+        await client.delete(f"/api/v1/files/{gone.id}", headers=_auth_headers(user))
+        trash  = (await client.get("/api/v1/files/trash", headers=_auth_headers(user))).json()
+        active = (await client.get("/api/v1/files", headers=_auth_headers(user))).json()
+
+    assert [f["id"] for f in trash["files"]] == [str(gone.id)] and trash["total"] == 1
+    assert [f["id"] for f in active["files"]] == [str(keep.id)]
+
+
+@pytest.mark.asyncio
+async def test_free_user_delete_restore_roundtrip_keeps_the_file(client, db_session):
+    from app.database import AsyncSessionLocal
+    from app.models import File
+
+    user = await _create_user(db_session, tier=UserTier.FREE, storage_used_bytes=ONE_MB)
+    file = await _create_file(db_session, owner=user, size_bytes=ONE_MB)
+
+    with patch("app.storage.get_b2_client", return_value=MagicMock()):
+        d = await client.delete(f"/api/v1/files/{file.id}", headers=_auth_headers(user))
+        r = await client.post(f"/api/v1/files/{file.id}/restore", headers=_auth_headers(user))
+
+    assert d.json()["status"] == "trashed" and r.status_code == 200, r.text
+    async with AsyncSessionLocal() as s:
+        f = await s.get(File, file.id)
+        assert f.status == FileStatus.ACTIVE and f.b2_key.startswith("originals/")
+        assert f.trashed_at is None and f.trash_delete_at is None
+
+
+@pytest.mark.asyncio
+async def test_deleting_an_already_trashed_free_file_returns_409(client, db_session):
+    user = await _create_user(db_session, tier=UserTier.FREE)
+    file = await _create_file(db_session, owner=user)
+    with patch("app.storage.get_b2_client", return_value=MagicMock()):
+        await client.delete(f"/api/v1/files/{file.id}", headers=_auth_headers(user))
+        again = await client.delete(f"/api/v1/files/{file.id}", headers=_auth_headers(user))
+    assert again.status_code == 409
 
 
 @pytest.mark.asyncio
@@ -772,17 +831,43 @@ async def test_paid_user_can_restore_from_trash(client, db_session):
 
 
 @pytest.mark.asyncio
-async def test_free_user_cannot_restore(client, db_session):
-    """Free users get 404 when trying to restore — trash feature is paid only."""
+async def test_free_user_with_running_trial_can_restore(client, db_session):
+    """A free user can restore a file THEY deleted (trial still running)."""
+    from app.database import AsyncSessionLocal
+    from app.models import File
+
     now  = datetime.now(timezone.utc)
     user = await _create_user(db_session, tier=UserTier.FREE)
     file = await _create_file(
         db_session, owner=user, status=FileStatus.TRASH,
         trashed_at=now, trash_delete_at=now + timedelta(days=7),
     )
-    resp = await client.post(f"/api/v1/files/{file.id}/restore",
-                             headers=_auth_headers(user))
+    orig_key = f"originals/{user.id}/{file.stored_filename}"
+    with patch("app.storage.restore_from_trash", return_value=orig_key):
+        resp = await client.post(f"/api/v1/files/{file.id}/restore", headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    async with AsyncSessionLocal() as s:
+        assert (await s.get(File, file.id)).status == FileStatus.ACTIVE
+
+
+@pytest.mark.asyncio
+async def test_trial_expired_free_user_cannot_restore_one_by_one(client, db_session):
+    """
+    After the trial expires the trial-expiry job moves ALL files to trash and the
+    only way back is upgrading (which restores them all). Restoring one by one
+    would bypass that — and the nightly job would just trash them again.
+    """
+    now  = datetime.now(timezone.utc)
+    user = await _create_user(db_session, tier=UserTier.FREE, trial_expired=True)
+    file = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH,
+        trashed_at=now, trash_delete_at=now + timedelta(days=7),
+    )
+    with patch("app.storage.restore_from_trash") as restore:
+        resp = await client.post(f"/api/v1/files/{file.id}/restore", headers=_auth_headers(user))
     assert resp.status_code == 404
+    restore.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -854,18 +939,42 @@ async def test_permanent_delete_decrements_storage(client, db_session):
 
 
 @pytest.mark.asyncio
-async def test_permanent_delete_free_user_returns_404(client, db_session):
-    """Free users never have trashed files (their DELETE is already
-    permanent), so this endpoint always 404s them — same as restore."""
+async def test_free_user_can_permanently_delete_to_free_quota_at_once(client, db_session):
+    """Trashed files keep counting toward 25 GB, so a free user near the limit
+    frees space immediately via this endpoint instead of waiting 7 days."""
+    from app.database import AsyncSessionLocal
+    from app.models import File, User
+
     now  = datetime.now(timezone.utc)
-    user = await _create_user(db_session, tier=UserTier.FREE)
+    user = await _create_user(db_session, tier=UserTier.FREE, storage_used_bytes=ONE_MB)
+    file = await _create_file(
+        db_session, owner=user, status=FileStatus.TRASH, size_bytes=ONE_MB,
+        trashed_at=now, trash_delete_at=now + timedelta(days=5),
+    )
+    mock_b2 = MagicMock()
+    with patch("app.storage.get_b2_client", return_value=mock_b2):
+        resp = await client.delete(f"/api/v1/files/{file.id}/permanent", headers=_auth_headers(user))
+
+    assert resp.status_code == 200, resp.text
+    mock_b2.delete_object.assert_called_once()
+    async with AsyncSessionLocal() as s:
+        assert (await s.get(File, file.id)).status == FileStatus.DELETED
+        assert (await s.get(User, user.id)).storage_used_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_trial_expired_free_user_returns_404(client, db_session):
+    """Same rule as restore: a free user whose trial has expired must upgrade."""
+    now  = datetime.now(timezone.utc)
+    user = await _create_user(db_session, tier=UserTier.FREE, trial_expired=True)
     file = await _create_file(
         db_session, owner=user, status=FileStatus.TRASH,
         trashed_at=now, trash_delete_at=now + timedelta(days=5),
     )
-    resp = await client.delete(f"/api/v1/files/{file.id}/permanent",
-                               headers=_auth_headers(user))
+    with patch("app.storage.permanent_delete") as perm:
+        resp = await client.delete(f"/api/v1/files/{file.id}/permanent", headers=_auth_headers(user))
     assert resp.status_code == 404
+    perm.assert_not_called()
 
 
 @pytest.mark.asyncio

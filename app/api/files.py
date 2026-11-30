@@ -158,7 +158,11 @@ async def list_trash(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Trashed files (paid users only — free users get permanent delete).
+    """Trashed files (paid users, and free users whose trial is still running).
+
+    A free user whose trial has EXPIRED always gets an empty list: their files
+    were moved to trash by the trial-expiry job and are only recoverable by
+    upgrading, not browsable here.
 
     Optional ?category= filter narrows results to a specific type, using the
     same mime_type rules as GET /files:
@@ -189,7 +193,7 @@ async def list_trash(
     category is a second call with ?category= set, using `files` and
     `total` from that response as usual.
     """
-    if current_user.tier == UserTier.FREE:
+    if not _can_use_trash(current_user):
         empty_counts = TrashCategoryBreakdown(
             images_bytes=0, images_count=0, videos_bytes=0, videos_count=0,
             audio_bytes=0, audio_count=0, documents_bytes=0, documents_count=0,
@@ -267,9 +271,16 @@ async def delete_file(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Delete a file.
-    - Free users → permanent delete immediately, cannot be undone.
-    - Paid users → moves to trash for 7 days, then auto-deleted by Celery.
+    Delete a file — every tier moves it to trash first.
+    - Free users → trash for FREE_TRASH_RETENTION_DAYS (7), then auto-deleted by Celery.
+    - Paid users → trash for PAID_TRASH_RETENTION_DAYS (7), then auto-deleted by Celery.
+
+    (Free users used to be deleted immediately and irreversibly.)
+
+    A trashed file keeps counting toward storage_used_bytes until it is
+    permanently deleted — by the nightly cleanup, or at once via
+    DELETE /files/{id}/permanent — so deleting-and-reuploading cannot be used
+    to hold more than the plan's quota in Backblaze.
     """
     file_record = await _get_owned_file(db, current_user.id, file_id)
 
@@ -278,27 +289,20 @@ async def delete_file(
     if file_record.status != FileStatus.ACTIVE:
         raise FileNotFoundError()
 
-    if current_user.tier == UserTier.FREE:
-        await asyncio.to_thread(storage.permanent_delete, file_record.b2_key)
-        file_record.status = FileStatus.DELETED
-        await _decrement_storage(db, current_user.id, file_record.size_bytes)
-        db.add(file_record)
-        await db.flush()
-        return DeleteFileResponse(file_id=file_id, status="deleted",
-                                  message="File permanently deleted.")
-    else:
-        trash_key = await asyncio.to_thread(
-            storage.move_to_trash, current_user.id, file_record.stored_filename
-        )
-        now = datetime.now(timezone.utc)
-        file_record.status         = FileStatus.TRASH
-        file_record.b2_key         = trash_key
-        file_record.trashed_at     = now
-        file_record.trash_delete_at = now + timedelta(days=settings.PAID_TRASH_RETENTION_DAYS)
-        db.add(file_record)
-        await db.flush()
-        return DeleteFileResponse(file_id=file_id, status="trashed",
-                                  message="File moved to trash. Will be permanently deleted in 7 days.")
+    retention_days = (settings.FREE_TRASH_RETENTION_DAYS if current_user.tier == UserTier.FREE
+                      else settings.PAID_TRASH_RETENTION_DAYS)
+    trash_key = await asyncio.to_thread(
+        storage.move_to_trash, current_user.id, file_record.stored_filename
+    )
+    now = datetime.now(timezone.utc)
+    file_record.status         = FileStatus.TRASH
+    file_record.b2_key         = trash_key
+    file_record.trashed_at     = now
+    file_record.trash_delete_at = now + timedelta(days=retention_days)
+    db.add(file_record)
+    await db.flush()
+    return DeleteFileResponse(file_id=file_id, status="trashed",
+                              message=f"File moved to trash. Will be permanently deleted in {retention_days} days.")
 
 
 @router.post("/{file_id}/restore", response_model=RestoreFileResponse)
@@ -307,8 +311,15 @@ async def restore_file(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Restore a trashed file (paid users only)."""
-    if current_user.tier == UserTier.FREE:
+    """
+    Restore a trashed file.
+
+    Paid users and free users whose trial is still running can restore their own
+    deleted files. A free user whose TRIAL HAS EXPIRED cannot — their files were
+    moved to trash by the trial-expiry job and the only way back is to upgrade
+    (which restores them all); letting them restore one by one would bypass that.
+    """
+    if not _can_use_trash(current_user):
         raise FileNotFoundError()
 
     file_record = await _get_owned_file(db, current_user.id, file_id)
@@ -336,9 +347,8 @@ async def permanent_delete_trashed_file(
     """
     Permanently delete a single trashed file right now — cannot be undone.
 
-    - Paid users only. Free users never have TRASH-status files (their
-      DELETE /files/{id} is already an immediate permanent delete), so this
-      always 404s for them — same behaviour as POST /files/{id}/restore.
+    - Paid users and free users whose trial is still running. A free user whose
+      trial has EXPIRED gets 404 (same rule as POST /files/{id}/restore).
     - The target file must currently have status TRASH. Active files are
       untouched by this endpoint — call DELETE /files/{id} first to move a
       file to trash.
@@ -346,8 +356,10 @@ async def permanent_delete_trashed_file(
       (removes the object from B2's /trash/ location, marks the DB record
       DELETED, decrements storage_used_bytes) — this just triggers it
       immediately for one specific file instead of waiting up to 7 days.
+      This is also how a user frees quota straight away, since trashed files
+      keep counting toward storage_used_bytes.
     """
-    if current_user.tier == UserTier.FREE:
+    if not _can_use_trash(current_user):
         raise FileNotFoundError()
 
     file_record = await _get_owned_file(db, current_user.id, file_id)
@@ -367,6 +379,12 @@ async def permanent_delete_trashed_file(
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+def _can_use_trash(user: User) -> bool:
+    """Everyone may browse / restore / permanently delete their own trash, EXCEPT a
+    free user whose trial has expired (their only way back is upgrading)."""
+    return not (user.tier == UserTier.FREE and user.trial_expired)
+
+
 async def _get_owned_file(db, user_id: UUID, file_id: UUID) -> File:
     f = await db.get(File, file_id)
     if not f:

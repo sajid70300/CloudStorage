@@ -66,7 +66,7 @@ A backend API for a cloud file storage platform — users can upload, manage, an
 
 | Tier | Details |
 |---|---|
-| `free` | Trial period (default 30 days, configurable via `FREE_TRIAL_DAYS` in `.env`) · 25 GB storage · 1 GB per day · 1 GB per file · files trashed at expiry, deleted 8 days later |
+| `free` | Trial period (default 30 days, configurable via `FREE_TRIAL_DAYS` in `.env`) · 25 GB storage · 1 GB per day · 1 GB per file · deleted files go to a 7-day trash · at trial expiry all files are trashed, deleted 8 days later |
 | `basic` | Paid · 100 GB · Play products `plan_basic_monthly`, `plan_basic_yearly` |
 | `classic` | Paid · 250 GB · `plan_classic_monthly`, `plan_classic_yearly` |
 | `weekly` | Paid · 250 GB · billed weekly · `plan_weekly` |
@@ -111,11 +111,18 @@ Files are **never proxied through the server**:
 
 ---
 
+## Deleting files and the trash
+
+`DELETE /api/v1/files/{id}` moves the file to trash for **7 days for every tier** (free users used to be deleted instantly), then the nightly cleanup deletes it for good. Restore with `POST /files/{id}/restore`, list with `GET /files/trash`.
+
+- **A trashed file keeps counting toward the storage quota** until it is permanently deleted (same for free and paid) — otherwise a user could delete and re-upload to hold more than their plan in Backblaze. To free space immediately, use the permanent delete below.
+- **Free users whose trial has expired** cannot browse, restore or permanently delete trash: the trial-expiry job moved *all* their files to trash and upgrading is the only way back (it restores everything).
+
 ## Permanent Delete From Trash
 
 `DELETE /api/v1/files/{file_id}/permanent` deletes a single trashed file immediately and irreversibly, instead of waiting for the scheduled 7-day cleanup.
 
-- **Paid users only.** Free users never have `TRASH`-status files (their `DELETE /files/{id}` is already an immediate permanent delete), so this always returns `404` for them — same behaviour as `POST /files/{id}/restore`.
+- **Paid users, and free users whose trial is still running.** A free user whose trial has **expired** gets `404` (same rule as `POST /files/{id}/restore`) — their only way back is to upgrade.
 - The target file **must already be in trash** (`status == TRASH`). Calling this on an active file returns `404` — trash it first via `DELETE /files/{id}`.
 - Effect is identical to the scheduled Celery cleanup job: the object is removed from B2's `/trash/` location, the DB record is marked `DELETED`, and `storage_used_bytes` is decremented. This endpoint just triggers that outcome immediately for one specific file.
 - Cannot be undone — once called, the file cannot be restored.
@@ -135,7 +142,7 @@ Authorization: Bearer <access_token>
 | Response | Meaning |
 |---|---|
 | `200` | File permanently deleted |
-| `404` | File not found, not owned by you, not yet in trash, or you're on the free tier |
+| `404` | File not found, not owned by you, not yet in trash, or you're a free user whose trial has expired |
 | `403` | File belongs to another user |
 | `401` | Missing/invalid auth token |
 

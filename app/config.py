@@ -111,6 +111,7 @@ class Settings(BaseSettings):
     FREE_TRASH_FINAL_WARN_DAY: int  = 37
     FREE_TRASH_DELETE_DAY: int      = 38
     PAID_TRASH_RETENTION_DAYS: int  = 7
+    FREE_TRASH_RETENTION_DAYS: int  = 7    # a free user's own deleted files (not the trial-expiry trash)
 
     # ── Blocked file extensions ──────────────────────────────────
     BLOCKED_EXTENSIONS: List[str] = [
